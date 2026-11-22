@@ -7,6 +7,7 @@ vi.mock('$lib/api', () => ({
 		me: vi.fn(),
 		listDevices: vi.fn(),
 		listLogs: vi.fn(),
+		getLogsCount: vi.fn(),
 		markLogSeen: vi.fn()
 	}
 }));
@@ -23,6 +24,7 @@ describe('LogManager Logic', () => {
 		vi.mocked(api.me).mockResolvedValue({ id: 1, email: 'admin@example.com' } as any);
 		vi.mocked(api.listDevices).mockResolvedValue([]);
 		vi.mocked(api.listLogs).mockResolvedValue([]);
+		vi.mocked(api.getLogsCount).mockResolvedValue({ total_count: 0 });
 	});
 
 	it('uses unencrypted severity as default for meta.severity and severity_number', async () => {
@@ -226,5 +228,185 @@ describe('LogManager Logic', () => {
 		// Page 2 probed upward to 150 at offset 100
 		expect(requestedLimits[1]).toBe(150);
 		expect(requestedOffsets[1]).toBe(100);
+	});
+
+	it('fills up page limit by fetching subsequent backend pages when alerts are filtered out', async () => {
+		const logManager = new LogManager(null);
+		logManager.limit = 2;
+
+		const batch1 = [
+			{ id: 1, device_id: 1, time: '2026-06-03T10:00:00Z', severity: 'low', content: 'c1', seen: false, signature: 's1' },
+			{ id: 2, device_id: 1, time: '2026-06-03T11:00:00Z', severity: 'high', content: 'c2', seen: false, signature: 's2' }
+		];
+		const batch2 = [
+			{ id: 3, device_id: 1, time: '2026-06-03T12:00:00Z', severity: 'low', content: 'c3', seen: false, signature: 's3' },
+			{ id: 4, device_id: 1, time: '2026-06-03T13:00:00Z', severity: 'high', content: 'c4', seen: false, signature: 's4' }
+		];
+
+		vi.mocked(api.listLogs)
+			.mockResolvedValueOnce(batch1 as any)
+			.mockResolvedValueOnce(batch2 as any);
+
+		// Filter for severity: high
+		const filterCriteria = {
+			severities: ['high'],
+			deviceIds: [],
+			groupIds: [],
+			rules: [],
+			states: []
+		};
+
+		await logManager.performSearch(null, null, null, 1, false, filterCriteria);
+
+		// Two backend batches were requested because batch1 only had 1 match, but limit is 2
+		expect(api.listLogs).toHaveBeenCalledTimes(2);
+		expect(logManager.filteredLogs.length).toBe(2);
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([2, 4]);
+	});
+
+	it('filters by state in simple mode (new, read, tp, fp, excluded)', async () => {
+		const logManager = new LogManager(null);
+		const logs = [
+			{ id: 1, device_id: 1, time: '2026-06-03T10:00:00Z', severity: 'low', content: 'c1', seen: false, signature: 's1' },
+			{ id: 2, device_id: 1, time: '2026-06-03T11:00:00Z', severity: 'low', content: 'c2', seen: true, signature: 's2' },
+			{ id: 3, device_id: 1, time: '2026-06-03T12:00:00Z', severity: 'low', content: 'c3', seen: false, alert_resolution: 'true_positive', signature: 's3' },
+			{ id: 4, device_id: 1, time: '2026-06-03T13:00:00Z', severity: 'low', content: 'c4', seen: false, alert_resolution: 'false_positive', signature: 's4' },
+			{ id: 5, device_id: 1, time: '2026-06-03T14:00:00Z', severity: 'low', content: 'c5', seen: false, excluded_by: { id: 10, name: 'Ex', group: { id: 1, name: 'G' } }, signature: 's5' }
+		];
+
+		vi.mocked(api.listLogs).mockResolvedValue(logs as any);
+
+		// Filter by 'new'
+		await logManager.performSearch(null, null, null, 1, false, {
+			severities: [], deviceIds: [], groupIds: [], rules: [], states: ['new']
+		});
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([1]);
+
+		// Filter by 'read'
+		vi.mocked(api.listLogs).mockResolvedValue(logs as any);
+		await logManager.performSearch(null, null, null, 1, false, {
+			severities: [], deviceIds: [], groupIds: [], rules: [], states: ['read']
+		});
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([2]);
+
+		// Filter by 'tp'
+		vi.mocked(api.listLogs).mockResolvedValue(logs as any);
+		await logManager.performSearch(null, null, null, 1, false, {
+			severities: [], deviceIds: [], groupIds: [], rules: [], states: ['tp']
+		});
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([3]);
+
+		// Filter by 'excluded'
+		vi.mocked(api.listLogs).mockResolvedValue(logs as any);
+		await logManager.performSearch(null, null, null, 1, false, {
+			severities: [], deviceIds: [], groupIds: [], rules: [], states: ['excluded']
+		});
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([5]);
+	});
+
+	it('filters by state in extended EDR mode (new, read, tp, fp, excluded)', async () => {
+		const logManager = new LogManager(null);
+		const logs = [
+			// in extended EDR, seen: true with no resolution is STILL 'new'
+			{ id: 1, device_id: 1, time: '2026-06-03T10:00:00Z', severity: 'low', content: 'c1', seen: true, alert_resolution: null, signature: 's1' },
+			// alert_resolution: 'read' is 'read'
+			{ id: 2, device_id: 1, time: '2026-06-03T11:00:00Z', severity: 'low', content: 'c2', seen: false, alert_resolution: 'read', signature: 's2' },
+			{ id: 3, device_id: 1, time: '2026-06-03T12:00:00Z', severity: 'low', content: 'c3', seen: false, alert_resolution: 'true_positive', signature: 's3' }
+		];
+
+		vi.mocked(api.listLogs).mockResolvedValue(logs as any);
+
+		// Filter by 'new' in extended EDR
+		await logManager.performSearch(null, null, null, 1, true, {
+			severities: [], deviceIds: [], groupIds: [], rules: [], states: ['new']
+		});
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([1]);
+
+		// Filter by 'read' in extended EDR
+		vi.mocked(api.listLogs).mockResolvedValue(logs as any);
+		await logManager.performSearch(null, null, null, 1, true, {
+			severities: [], deviceIds: [], groupIds: [], rules: [], states: ['read']
+		});
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([2]);
+	});
+
+	it('maintains constant totalLogs when navigating between pages unless filters change', async () => {
+		const logManager = new LogManager(null);
+		logManager.limit = 2; // 2 logs per page
+
+		// Total count reported by backend is 5 (3 pages: [2, 2, 1])
+		vi.mocked(api.getLogsCount).mockResolvedValue({ total_count: 5 });
+
+		const page1Logs = [
+			{ id: 1, device_id: 1, time: '2026-06-03T10:00:00Z', severity: 'low', content: 'c1', seen: false, signature: 's1' },
+			{ id: 2, device_id: 1, time: '2026-06-03T11:00:00Z', severity: 'low', content: 'c2', seen: false, signature: 's2' }
+		];
+		const page2Logs = [
+			{ id: 3, device_id: 1, time: '2026-06-03T12:00:00Z', severity: 'low', content: 'c3', seen: false, signature: 's3' },
+			{ id: 4, device_id: 1, time: '2026-06-03T13:00:00Z', severity: 'low', content: 'c4', seen: false, signature: 's4' }
+		];
+		const page3Logs = [
+			{ id: 5, device_id: 1, time: '2026-06-03T14:00:00Z', severity: 'low', content: 'c5', seen: false, signature: 's5' }
+		];
+
+		vi.mocked(api.listLogs)
+			.mockResolvedValueOnce(page1Logs as any)
+			.mockResolvedValueOnce(page2Logs as any)
+			.mockResolvedValueOnce(page3Logs as any);
+
+		// Page 1 initial search
+		await logManager.performSearch(null, null, null, 1, false);
+		expect(api.getLogsCount).toHaveBeenCalledTimes(1);
+		expect(logManager.totalLogs).toBe(5);
+		expect(logManager.totalPages).toBe(3);
+		expect(logManager.currentPage).toBe(1);
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([1, 2]);
+
+		// Navigate to Page 2: totalLogs must NOT change and getLogsCount should not be called again
+		await logManager.performSearch(null, null, null, 2, false);
+		expect(api.getLogsCount).toHaveBeenCalledTimes(1);
+		expect(logManager.totalLogs).toBe(5);
+		expect(logManager.totalPages).toBe(3);
+		expect(logManager.currentPage).toBe(2);
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([3, 4]);
+
+		// Navigate to Page 3: totalLogs must remain 5
+		await logManager.performSearch(null, null, null, 3, false);
+		expect(api.getLogsCount).toHaveBeenCalledTimes(1);
+		expect(logManager.totalLogs).toBe(5);
+		expect(logManager.totalPages).toBe(3);
+		expect(logManager.currentPage).toBe(3);
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([5]);
+
+		// Navigate back to Page 2: totalLogs must remain 5
+		await logManager.performSearch(null, null, null, 2, false);
+		expect(api.getLogsCount).toHaveBeenCalledTimes(1);
+		expect(logManager.totalLogs).toBe(5);
+		expect(logManager.totalPages).toBe(3);
+		expect(logManager.currentPage).toBe(2);
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([3, 4]);
+
+		// Navigate back to Page 1: totalLogs must remain 5
+		await logManager.performSearch(null, null, null, 1, false);
+		expect(api.getLogsCount).toHaveBeenCalledTimes(1);
+		expect(logManager.totalLogs).toBe(5);
+		expect(logManager.totalPages).toBe(3);
+		expect(logManager.currentPage).toBe(1);
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([1, 2]);
+
+		// Now change a filter: severity -> ['high']
+		vi.mocked(api.getLogsCount).mockResolvedValueOnce({ total_count: 2 });
+		const highLogs = [
+			{ id: 10, device_id: 1, time: '2026-06-03T10:00:00Z', severity: 'high', content: 'c10', seen: false, signature: 's10' },
+			{ id: 11, device_id: 1, time: '2026-06-03T11:00:00Z', severity: 'high', content: 'c11', seen: false, signature: 's11' }
+		];
+		vi.mocked(api.listLogs).mockResolvedValueOnce(highLogs as any);
+
+		await logManager.performSearch(null, null, null, 1, false, { severities: ['high'] });
+		expect(api.getLogsCount).toHaveBeenCalledTimes(2);
+		expect(logManager.totalLogs).toBe(2);
+		expect(logManager.totalPages).toBe(1);
+		expect(logManager.currentPage).toBe(1);
+		expect(logManager.filteredLogs.map((l) => l.id)).toEqual([10, 11]);
 	});
 });

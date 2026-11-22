@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 import { api } from '$lib/api';
 import { user } from '$lib/store';
 import { goto } from '$app/navigation';
@@ -46,6 +46,7 @@ vi.mock('$lib/api', () => ({
 		listGroups: vi.fn(),
 		listLogs: vi.fn(),
 		getLogsCount: vi.fn(),
+		getLogsFilterOptions: vi.fn(),
 		markLogSeen: vi.fn(),
 		markAllLogsSeen: vi.fn(),
 		getDevice: vi.fn(),
@@ -884,6 +885,127 @@ describe('Alerts Page', () => {
 			await waitFor(() => {
 				expect(screen.getByText('PowerShell Script Execution')).toBeInTheDocument();
 				expect(screen.getByText('Write-Output "malicious script block"')).toBeInTheDocument();
+			});
+		});
+	});
+
+	describe('Quick Filters and Advanced Collapsible', () => {
+		it('toggles Advanced Query (JSONata) collapsible when clicking the toggle button', async () => {
+			vi.mocked(api.listLogs).mockResolvedValue([makeLog({ id: 1 })]);
+			vi.mocked(api.getLogsCount).mockResolvedValue({ total_count: 1 });
+
+			render(Alerts);
+
+			await waitFor(() => {
+				expect(screen.getByText('Advanced Query (JSONata)')).toBeInTheDocument();
+			});
+
+			const toggleBtn = screen.getByText('Advanced Query (JSONata)');
+
+			// Initially collapse is closed
+			const input = screen.getByPlaceholderText('Filter alerts (JSONata)...');
+			expect(input.closest('.collapse')).not.toHaveClass('show');
+
+			// Click toggle button
+			await fireEvent.click(toggleBtn);
+			expect(input.closest('.collapse')).toHaveClass('show');
+
+			// Click toggle button again
+			await fireEvent.click(toggleBtn);
+			expect(input.closest('.collapse')).not.toHaveClass('show');
+		});
+
+		it('opens dropdown and allows selecting quick filters, and resets via Clear button', async () => {
+			vi.mocked(api.getLogsFilterOptions).mockResolvedValue({
+				severities: ['high', 'low'],
+				groups: [{ id: '1', name: 'Prod Group' }],
+				devices: [{ id: '1', name: 'Prod Device' }],
+				rules: [{ id: 'rule-1', name: 'Suspicious Execution' }],
+				states: ['new', 'read']
+			});
+
+			vi.mocked(api.listLogs).mockResolvedValue([makeLog({ id: 1, severity: 'high' })]);
+			vi.mocked(api.getLogsCount).mockResolvedValue({ total_count: 1 });
+
+			render(Alerts);
+
+			await waitFor(() => {
+				expect(screen.getByRole('button', { name: /Severity/i })).toBeInTheDocument();
+			});
+
+			// Initially no Clear button
+			expect(screen.queryByTitle('Clear all filters')).toBeNull();
+
+			// Open Severity dropdown
+			const sevBtn = screen.getByRole('button', { name: /Severity/i });
+			await fireEvent.click(sevBtn);
+
+			const dropdownMenu = sevBtn.closest('.dropdown') as HTMLElement;
+			expect(within(dropdownMenu).getByText('high')).toBeInTheDocument();
+			expect(within(dropdownMenu).getByText('low')).toBeInTheDocument();
+
+			// Select high
+			const highCheckbox = within(dropdownMenu).getByText('high').closest('label')?.querySelector('input');
+			expect(highCheckbox).toBeInTheDocument();
+			await fireEvent.click(highCheckbox!);
+
+			// Clear button appears
+			await waitFor(() => {
+				expect(screen.getByTitle('Clear all filters')).toBeInTheDocument();
+			});
+
+			// Click Clear button
+			await fireEvent.click(screen.getByTitle('Clear all filters'));
+
+			// Clear button disappears
+			await waitFor(() => {
+				expect(screen.queryByTitle('Clear all filters')).toBeNull();
+			});
+		});
+
+		it('keeps total number constant when navigating between pages', async () => {
+			vi.mocked(api.getLogsFilterOptions).mockResolvedValue({
+				severities: ['high'],
+				groups: [],
+				devices: [],
+				rules: [],
+				states: []
+			});
+
+			// 250 total items
+			vi.mocked(api.getLogsCount).mockResolvedValue({ total_count: 250 });
+			const batch1 = Array.from({ length: 100 }, (_, i) => makeLog({ id: i + 1 }));
+			const batch2 = Array.from({ length: 100 }, (_, i) => makeLog({ id: 100 + i + 1 }));
+
+			vi.mocked(api.listLogs)
+				.mockResolvedValueOnce(batch1)
+				.mockResolvedValueOnce(batch2);
+
+			render(Alerts);
+
+			await waitFor(() => {
+				expect(screen.getByText(/Page 1 of 3 \(250 total\)/i)).toBeInTheDocument();
+			});
+
+			const nextBtn = screen.getByRole('button', { name: /Next »/i });
+			expect(nextBtn).toBeEnabled();
+
+			// Click Next »
+			await fireEvent.click(nextBtn);
+
+			await waitFor(() => {
+				expect(screen.getByText(/Page 2 of 3 \(250 total\)/i)).toBeInTheDocument();
+				expect(screen.getByRole('button', { name: /« Prev/i })).toBeEnabled();
+			});
+
+			const prevBtn = screen.getByRole('button', { name: /« Prev/i });
+
+			// Click « Prev
+			await fireEvent.click(prevBtn);
+
+			await waitFor(() => {
+				expect(screen.getByText(/Page 1 of 3 \(250 total\)/i)).toBeInTheDocument();
+				expect(screen.getByRole('button', { name: /Next »/i })).toBeEnabled();
 			});
 		});
 	});

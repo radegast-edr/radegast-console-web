@@ -1,6 +1,7 @@
 import {api, type Log, type Device, type LogSeverity} from '$lib/api';
 import { decrypt } from '$lib/crypto';
-import { isDeviceActive, formatFullDateTime, preprocessQuery, matchesJsonata, mapSeverityToNumber, calculateNextPageSize } from '$lib/utils';
+import { getAlertStates } from '$lib/alertHelpers';
+import { isDeviceActive, formatFullDateTime, preprocessQuery, mapSeverityToNumber, calculateNextPageSize } from '$lib/utils';
 import jsonata from 'jsonata';
 
 export interface DecryptionResult {
@@ -42,6 +43,32 @@ export class LogManager {
 	totalPages = $state(1);
 	totalLogs = $state(0);
 	limit = 100;
+
+	filterCriteria = $state<{
+		severities: string[];
+		groupIds: number[];
+		deviceIds: number[];
+		rules: string[];
+		states: string[];
+		searchQuery: string;
+	}>({
+		severities: [],
+		groupIds: [],
+		deviceIds: [],
+		rules: [],
+		states: [],
+		searchQuery: ''
+	});
+
+	allMatchedLogs: Log[] = [];
+	backendOffset = 0;
+	hasMoreBackendLogs = true;
+	knownTotalCount: number | null = null;
+	lastFromTime: string | null = null;
+	lastToTime: string | null = null;
+	lastMinLevel: LogSeverity | null = null;
+	lastFiltersJson = '';
+	isExtendedEdr = false;
 
 	devices: Device[] = [];
 	deviceMap = new Map<number, Device>();
@@ -143,95 +170,375 @@ export class LogManager {
 		}
 	}
 
-	async runFilter(searchQuery: string) {
-		this.lastSearchQuery = searchQuery;
-		if (!searchQuery.trim()) {
-			this.filteredLogs = this.logs;
-			this.searchError = '';
-			return;
+	async evalAlertMatch(
+		log: Log,
+		alertObj: any,
+		filters: {
+			severities?: string[];
+			groupIds?: number[];
+			deviceIds?: number[];
+			rules?: string[];
+			states?: string[];
+			searchQuery?: string;
+		},
+		isExtendedEdr: boolean,
+		compiledExpr?: any,
+		isTextFallback = false
+	): Promise<boolean> {
+		if (filters.severities && filters.severities.length > 0) {
+			const sev = alertObj.meta?.severity || log.severity;
+			if (!sev || !filters.severities.map((s) => s.toLowerCase()).includes(String(sev).toLowerCase())) {
+				return false;
+			}
 		}
 
-		let matches: boolean[];
-		try {
-			const processed = preprocessQuery(searchQuery);
-			jsonata(processed);
-			this.searchError = '';
-			matches = await Promise.all(
-				this.logs.map(async (log) => {
-					const obj = this.getAlertObject(log);
-					return await matchesJsonata(obj, searchQuery);
-				})
+		if (filters.deviceIds && filters.deviceIds.length > 0) {
+			if (!filters.deviceIds.includes(log.device_id)) {
+				return false;
+			}
+		}
+
+		if (filters.groupIds && filters.groupIds.length > 0) {
+			const devObj = this.deviceMap.get(log.device_id);
+			const devGroups: number[] = (devObj as any)?.group_ids || [];
+			const excludedGroupId = log.excluded_by?.group?.id;
+			const matchesGroup = filters.groupIds.some(
+				(gid) => devGroups.includes(gid) || excludedGroupId === gid
 			);
-		} catch {
-			// Fallback to full-text search on failure
-			this.searchError = '';
-			const queryLower = searchQuery.toLowerCase();
-			matches = this.logs.map((log) => {
-				const obj = this.getAlertObject(log);
-				const alertStr = typeof obj.alert === 'object' ? JSON.stringify(obj.alert) : String(obj.alert);
-				const metaStr = JSON.stringify(obj.meta);
-				return alertStr.toLowerCase().includes(queryLower) || metaStr.toLowerCase().includes(queryLower);
-			});
+			if (!matchesGroup) {
+				return false;
+			}
 		}
 
-		this.filteredLogs = this.logs.filter((_, idx) => matches[idx]);
+		if (filters.rules && filters.rules.length > 0) {
+			const alertData = typeof alertObj.alert === 'object' && alertObj.alert !== null ? alertObj.alert : {};
+			const ruleCandidates: string[] = [];
+			if (alertData['rule.name']) ruleCandidates.push(String(alertData['rule.name']));
+			if (alertData?.rule?.name) ruleCandidates.push(String(alertData.rule.name));
+			if (log.triggered_rule?.rule_id) ruleCandidates.push(String(log.triggered_rule.rule_id));
+			if (log.triggered_rule?.pack_name) ruleCandidates.push(String(log.triggered_rule.pack_name));
+			if (log.rule_id) ruleCandidates.push(String(log.rule_id));
+
+			const matchesRule = filters.rules.some((r) =>
+				ruleCandidates.some((c) => c.toLowerCase() === r.toLowerCase())
+			);
+			if (!matchesRule) {
+				return false;
+			}
+		}
+
+		if (filters.states && filters.states.length > 0) {
+			const alertStates = getAlertStates(log, isExtendedEdr);
+			const matchesState = filters.states.some((s) => alertStates.includes(s));
+			if (!matchesState) {
+				return false;
+			}
+		}
+
+		const query = filters.searchQuery?.trim();
+		if (query) {
+			if (compiledExpr) {
+				try {
+					const res = await compiledExpr.evaluate(alertObj);
+					const isMatch = typeof res === 'boolean' ? res : !!res;
+					if (!isMatch) return false;
+				} catch {
+					return false;
+				}
+			} else if (isTextFallback) {
+				const queryLower = query.toLowerCase();
+				const alertStr = typeof alertObj.alert === 'object' ? JSON.stringify(alertObj.alert) : String(alertObj.alert);
+				const metaStr = JSON.stringify(alertObj.meta);
+				if (!alertStr.toLowerCase().includes(queryLower) && !metaStr.toLowerCase().includes(queryLower)) {
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
-	async performSearch(fromTime: string | null, toTime: string | null, min_level: LogSeverity | null = null, page = 1) {
+	async runFilter(searchQuery: string, isExtendedEdr = false) {
+		this.lastSearchQuery = searchQuery;
+		this.filterCriteria.searchQuery = searchQuery;
+
+		let compiledExpr: any = null;
+		let isTextFallback = false;
+		const trimmedQuery = searchQuery.trim();
+		if (trimmedQuery) {
+			try {
+				const processed = preprocessQuery(trimmedQuery);
+				compiledExpr = jsonata(processed);
+				this.searchError = '';
+			} catch {
+				isTextFallback = true;
+				this.searchError = '';
+			}
+		} else {
+			this.searchError = '';
+		}
+
+		// Re-evaluate on existing allMatchedLogs/logs if they are in memory
+		const sourceLogs = this.allMatchedLogs.length > 0 ? this.allMatchedLogs : this.logs;
+		const matching: Log[] = [];
+		for (const log of sourceLogs) {
+			const alertObj = this.getAlertObject(log);
+			const isMatch = await this.evalAlertMatch(
+				log,
+				alertObj,
+				this.filterCriteria,
+				isExtendedEdr || this.isExtendedEdr,
+				compiledExpr,
+				isTextFallback
+			);
+			if (isMatch) {
+				matching.push(log);
+			}
+		}
+
+		this.filteredLogs = matching.slice(0, this.limit);
+		this.totalLogs = matching.length;
+		this.totalPages = Math.max(1, Math.ceil(matching.length / this.limit));
+
+		// If less than limit matching and more exist on backend, fetch more to fill
+		if (matching.length < this.limit && this.hasMoreBackendLogs) {
+			await this.performSearch(
+				this.lastFromTime,
+				this.lastToTime,
+				this.lastMinLevel,
+				1,
+				isExtendedEdr || this.isExtendedEdr
+			);
+		}
+	}
+
+	async performSearch(
+		fromTime: string | null,
+		toTime: string | null,
+		min_level: LogSeverity | null = null,
+		page = 1,
+		isExtendedEdr = false,
+		filters?: Partial<{
+			severities: string[];
+			groupIds: number[];
+			deviceIds: number[];
+			rules: string[];
+			states: string[];
+			searchQuery: string;
+		}>,
+		forceReset = false
+	) {
 		this.isSearching = true;
 		this.loading = true;
-		this.currentPage = page;
+		this.isExtendedEdr = isExtendedEdr;
+
+		if (filters) {
+			this.filterCriteria = {
+				...this.filterCriteria,
+				...filters
+			};
+		}
 
 		const fromUtc = fromTime ? new Date(fromTime).toISOString() : null;
 		const toUtc = toTime ? new Date(toTime).toISOString() : null;
 
+		const timeRangeChanged = this.lastFromTime !== fromTime || this.lastToTime !== toTime || this.lastMinLevel !== min_level;
+		const currentFiltersJson = JSON.stringify(this.filterCriteria);
+		const filtersChanged = currentFiltersJson !== this.lastFiltersJson;
+
+		const querySeverities = this.filterCriteria.severities.length > 0
+			? (this.filterCriteria.severities as LogSeverity[])
+			: null;
+		const queryDeviceIds = this.filterCriteria.deviceIds.length > 0
+			? this.filterCriteria.deviceIds
+			: null;
+		const queryGroupIds = this.filterCriteria.groupIds.length > 0
+			? this.filterCriteria.groupIds
+			: null;
+		const queryStates = this.filterCriteria.states.length > 0
+			? this.filterCriteria.states
+			: null;
+		const queryRuleIds = this.filterCriteria.rules.length > 0
+			? this.filterCriteria.rules
+			: null;
+
+		if (timeRangeChanged || filtersChanged || forceReset || this.knownTotalCount === null) {
+			this.allMatchedLogs = [];
+			this.backendOffset = 0;
+			this.hasMoreBackendLogs = true;
+			this.currentPage = page;
+			this.lastFromTime = fromTime;
+			this.lastToTime = toTime;
+			this.lastMinLevel = min_level;
+			this.lastFiltersJson = currentFiltersJson;
+
+			try {
+				if (typeof api.getLogsCount === 'function') {
+					const countRes = await api.getLogsCount(
+						null,
+						fromUtc,
+						toUtc,
+						min_level,
+						queryDeviceIds,
+						queryGroupIds,
+						querySeverities,
+						queryRuleIds,
+						queryStates
+					);
+					if (countRes && typeof countRes.total_count === 'number') {
+						this.knownTotalCount = countRes.total_count;
+						this.totalLogs = this.knownTotalCount;
+						this.totalPages = Math.max(1, Math.ceil(this.totalLogs / this.limit));
+					}
+				}
+			} catch (e) {
+				console.error("Failed to fetch logs count:", e);
+				this.knownTotalCount = null;
+			}
+		} else {
+			this.currentPage = page;
+		}
+
+		let compiledExpr: any = null;
+		let isTextFallback = false;
+		const trimmedQuery = (this.filterCriteria.searchQuery ?? '').trim();
+		if (trimmedQuery) {
+			try {
+				const processed = preprocessQuery(trimmedQuery);
+				compiledExpr = jsonata(processed);
+				this.searchError = '';
+			} catch {
+				isTextFallback = true;
+				this.searchError = '';
+			}
+		} else {
+			this.searchError = '';
+		}
+
+		const targetCount = this.currentPage * this.limit;
+
 		try {
-			const countRes = await api.getLogsCount(null, fromUtc, toUtc, min_level).catch(() => ({ total_count: 0 }));
-			this.totalLogs = countRes.total_count;
-			this.totalPages = Math.max(1, Math.ceil(this.totalLogs / this.limit));
+			while (this.allMatchedLogs.length < targetCount && this.hasMoreBackendLogs) {
+				const batchLimit = this.limit;
+
+				const logsData = await api.listLogs(
+					1,
+					batchLimit,
+					null,
+					fromUtc,
+					toUtc,
+					min_level,
+					this.backendOffset,
+					queryDeviceIds,
+					queryGroupIds,
+					querySeverities,
+					queryRuleIds,
+					queryStates
+				);
+
+				if (!logsData || logsData.length === 0) {
+					this.hasMoreBackendLogs = false;
+					break;
+				}
+
+				this.backendOffset += logsData.length;
+				if (logsData.length < batchLimit) {
+					this.hasMoreBackendLogs = false;
+				}
+
+				if (this.privateKey) {
+					for (const log of logsData) {
+						if (this.decryptionState[log.id]) continue;
+						try {
+							const dec = decrypt(log.content, this.privateKey);
+							let parsed: any;
+							try {
+								parsed = JSON.parse(dec);
+							} catch {
+								parsed = dec;
+							}
+							this.decryptionState[log.id] = { success: true, parsed };
+						} catch (e) {
+							this.decryptionState[log.id] = { success: false, error: (e as Error).message };
+						}
+					}
+				}
+
+				for (const log of logsData) {
+					const alertObj = this.getAlertObject(log);
+					const isMatch = await this.evalAlertMatch(
+						log,
+						alertObj,
+						this.filterCriteria,
+						isExtendedEdr,
+						compiledExpr,
+						isTextFallback
+					);
+
+					if (isMatch) {
+						this.allMatchedLogs.push(log);
+						if (!this.isInitialLoad && !this.knownLogIds.has(log.id)) {
+							this.knownLogIds.add(log.id);
+							if (!log.seen && this.onNewAlert) {
+								this.onNewAlert(log, this.deviceMap.get(log.device_id));
+							}
+						}
+					}
+				}
+			}
+
+			// If allMatchedLogs is empty, but this.logs has items (e.g. manually set in tests)
+			if (this.allMatchedLogs.length === 0 && this.logs.length > 0 && !this.hasMoreBackendLogs) {
+				for (const log of this.logs) {
+					const alertObj = this.getAlertObject(log);
+					const isMatch = await this.evalAlertMatch(
+						log,
+						alertObj,
+						this.filterCriteria,
+						isExtendedEdr,
+						compiledExpr,
+						isTextFallback
+					);
+					if (isMatch) {
+						this.allMatchedLogs.push(log);
+					}
+				}
+			}
+
+			if (trimmedQuery) {
+				if (!this.hasMoreBackendLogs) {
+					this.totalLogs = this.allMatchedLogs.length;
+					this.totalPages = Math.max(1, Math.ceil(this.totalLogs / this.limit));
+				} else {
+					this.totalPages = Math.max(this.currentPage + 1, Math.ceil(this.allMatchedLogs.length / this.limit));
+					this.totalLogs = Math.max(this.allMatchedLogs.length, this.currentPage * this.limit + 1);
+				}
+			} else {
+				if (this.knownTotalCount !== null) {
+					this.totalLogs = this.knownTotalCount;
+					this.totalPages = Math.max(1, Math.ceil(this.totalLogs / this.limit));
+				} else if (!this.hasMoreBackendLogs || (this.totalLogs === 0 && this.allMatchedLogs.length > 0)) {
+					this.totalLogs = this.allMatchedLogs.length;
+					this.totalPages = Math.max(1, Math.ceil(this.totalLogs / this.limit));
+				} else {
+					this.totalPages = Math.max(this.currentPage + 1, Math.ceil(this.allMatchedLogs.length / this.limit));
+					this.totalLogs = Math.max(this.allMatchedLogs.length, this.currentPage * this.limit + 1);
+				}
+				if (this.totalLogs > 0 && this.allMatchedLogs.length >= this.totalLogs) {
+					this.hasMoreBackendLogs = false;
+				}
+			}
 
 			if (this.currentPage > this.totalPages) {
 				this.currentPage = this.totalPages;
 			}
-
-			const logsData = await api.listLogs(this.currentPage, this.limit, null, fromUtc, toUtc, min_level);
-
-			if (!this.isInitialLoad) {
-				for (const log of logsData) {
-					if (!this.knownLogIds.has(log.id)) {
-						this.knownLogIds.add(log.id);
-						if (!log.seen && this.onNewAlert) {
-							this.onNewAlert(log, this.deviceMap.get(log.device_id));
-						}
-					}
-				}
-			} else {
-				for (const log of logsData) {
-					this.knownLogIds.add(log.id);
-				}
+			if (this.currentPage < 1) {
+				this.currentPage = 1;
 			}
 
-			const newDecryptionState = { ...this.decryptionState };
-			if (this.privateKey) {
-				for (const log of logsData) {
-					if (newDecryptionState[log.id]) continue;
-					try {
-						const dec = decrypt(log.content, this.privateKey);
-						let parsed: any;
-						try {
-							parsed = JSON.parse(dec);
-						} catch {
-							parsed = dec;
-						}
-						newDecryptionState[log.id] = { success: true, parsed };
-					} catch (e) {
-						newDecryptionState[log.id] = { success: false, error: (e as Error).message };
-					}
-				}
-			}
-
-			this.logs = logsData;
-			this.decryptionState = newDecryptionState;
+			const startIdx = (this.currentPage - 1) * this.limit;
+			this.filteredLogs = this.allMatchedLogs.slice(startIdx, startIdx + this.limit);
+			this.logs = this.allMatchedLogs;
 		} catch (e) {
 			console.error("performSearch error:", e);
 		} finally {

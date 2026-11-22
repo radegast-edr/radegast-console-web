@@ -15,7 +15,8 @@ import {
 	getAlertObject,
 	formatDedupCount,
 	getYaraSourceLabel,
-	getIntegrityBadgeClass
+	getIntegrityBadgeClass,
+	getAlertStates
 } from './alertHelpers';
 
 describe('alertHelpers', () => {
@@ -119,5 +120,25 @@ describe('alertHelpers', () => {
 		expect(getIntegrityBadgeClass('medium')).toContain('bg-warning');
 		expect(getIntegrityBadgeClass('low')).toContain('bg-info');
 		expect(getIntegrityBadgeClass(undefined)).toContain('bg-secondary');
+	});
+
+	it('computes alert states correctly for simple and extended EDR modes', () => {
+		// Simple mode
+		expect(getAlertStates({ seen: false, alert_resolution: null }, false)).toEqual(['new']);
+		expect(getAlertStates({ seen: true, alert_resolution: null }, false)).toEqual(['read']);
+		expect(getAlertStates({ seen: false, alert_resolution: 'read' }, false)).toEqual(['read']);
+		expect(getAlertStates({ seen: false, alert_resolution: 'true_positive' }, false)).toEqual(['tp']);
+		expect(getAlertStates({ seen: false, alert_resolution: 'false_positive' }, false)).toEqual(['fp']);
+		expect(getAlertStates({ seen: false, alert_resolution: null, excluded_by: { id: 1 } }, false)).toEqual(['excluded']);
+
+		// Extended EDR mode
+		// In extended EDR, seen: true without resolution is STILL 'new'
+		expect(getAlertStates({ seen: true, alert_resolution: null }, true)).toEqual(['new']);
+		expect(getAlertStates({ seen: false, alert_resolution: null }, true)).toEqual(['new']);
+		expect(getAlertStates({ seen: true, alert_resolution: 'none' }, true)).toEqual(['new']);
+		expect(getAlertStates({ seen: false, alert_resolution: 'read' }, true)).toEqual(['read']);
+		expect(getAlertStates({ seen: false, alert_resolution: 'true_positive' }, true)).toEqual(['tp']);
+		expect(getAlertStates({ seen: false, alert_resolution: 'false_positive' }, true)).toEqual(['fp']);
+		expect(getAlertStates({ seen: true, alert_resolution: null, excluded_by: { id: 1 } }, true)).toEqual(['excluded']);
 	});
 });

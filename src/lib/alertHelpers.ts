@@ -144,3 +144,37 @@ export function getIntegrityBadgeClass(integrity: string | undefined): string {
 	return 'bg-secondary text-white';
 }
 
+/**
+ * Compute the states for an alert, supporting both simple state and advanced state.
+ * States can include: 'new', 'read', 'fp', 'tp', 'excluded'.
+ */
+export function getAlertStates(log: { alert_resolution?: string | null; seen?: boolean; excluded_by?: any }, isExtendedEdr: boolean): string[] {
+	const states: string[] = [];
+	if (log.excluded_by) {
+		states.push('excluded');
+	}
+	const res = log.alert_resolution;
+	if (res === 'true_positive') {
+		states.push('tp');
+	} else if (res === 'false_positive') {
+		states.push('fp');
+	}
+
+	if (isExtendedEdr) {
+		if (res === 'read') {
+			states.push('read');
+		}
+		if (!log.excluded_by && (!res || res === 'none')) {
+			states.push('new');
+		}
+	} else {
+		if (log.seen || res === 'read') {
+			states.push('read');
+		}
+		if (!log.excluded_by && !log.seen && (!res || res === 'none')) {
+			states.push('new');
+		}
+	}
+	return states;
+}
+

@@ -1619,6 +1619,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/logs/filter-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Logs Filter Options */
+        get: operations["get_logs_filter_options_api_v1_logs_filter_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/logs/{log_id}/resolve": {
         parameters: {
             query?: never;
@@ -2481,6 +2498,11 @@ export interface components {
              * @default 0
              */
             total_space_used: number;
+            /**
+             * Group Ids
+             * @default []
+             */
+            group_ids: number[];
             /** Groups */
             groups: components["schemas"]["DeviceGroupResponse"][];
         };
@@ -2631,6 +2653,11 @@ export interface components {
              * @default 0
              */
             total_space_used: number;
+            /**
+             * Group Ids
+             * @default []
+             */
+            group_ids: number[];
         };
         /** DeviceSetEncryptionKey */
         DeviceSetEncryptionKey: {
@@ -2737,6 +2764,13 @@ export interface components {
         ExtendedEdrSettings: {
             /** Extended Edr Enabled */
             extended_edr_enabled: boolean;
+        };
+        /** FilterOption */
+        FilterOption: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** GroupKeysSetup */
         GroupKeysSetup: {
@@ -2851,6 +2885,19 @@ export interface components {
             rule_type?: string | null;
             /** Excluded By */
             excluded_by?: number | null;
+        };
+        /** LogFilterOptionsResponse */
+        LogFilterOptionsResponse: {
+            /** Severities */
+            severities: string[];
+            /** Groups */
+            groups: components["schemas"]["FilterOption"][];
+            /** Devices */
+            devices: components["schemas"]["FilterOption"][];
+            /** Rules */
+            rules: components["schemas"]["FilterOption"][];
+            /** States */
+            states: string[];
         };
         /** LogResolveRequest */
         LogResolveRequest: {
@@ -6558,6 +6605,11 @@ export interface operations {
         parameters: {
             query?: {
                 device_id?: number | null;
+                device_ids?: number[] | null;
+                group_ids?: number[] | null;
+                severities?: components["schemas"]["LogSeverity"][] | null;
+                rule_ids?: string[] | null;
+                states?: string[] | null;
                 from_time?: string | null;
                 to_time?: string | null;
                 min_level?: components["schemas"]["LogSeverity"] | null;
@@ -6679,6 +6731,11 @@ export interface operations {
         parameters: {
             query?: {
                 device_id?: number | null;
+                device_ids?: number[] | null;
+                group_ids?: number[] | null;
+                severities?: components["schemas"]["LogSeverity"][] | null;
+                rule_ids?: string[] | null;
+                states?: string[] | null;
                 from_time?: string | null;
                 to_time?: string | null;
                 min_level?: components["schemas"]["LogSeverity"] | null;
@@ -6697,6 +6754,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogCountResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_logs_filter_options_api_v1_logs_filter_options_get: {
+        parameters: {
+            query?: {
+                from_time?: string | null;
+                to_time?: string | null;
+                min_level?: components["schemas"]["LogSeverity"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogFilterOptionsResponse"];
                 };
             };
             /** @description Validation Error */

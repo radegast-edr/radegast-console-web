@@ -194,6 +194,8 @@ export type ExclusionCreate = components['schemas']['ExclusionCreate'];
 export type PreventionAllowlist = components['schemas']['PreventionAllowlistResponse'];
 export type PreventionAllowlistCreate = components['schemas']['PreventionAllowlistCreate'];
 export type LogSeverity = components["schemas"]["LogSeverity"];
+export type FilterOption = components['schemas']['FilterOption'];
+export type LogFilterOptionsResponse = components['schemas']['LogFilterOptionsResponse'];
 export type AccountDeletionStatus = components['schemas']['AccountDeletionStatusResponse'];
 export type AccountDeletionConfirm = components['schemas']['AccountDeletionConfirmResponse'];
 
@@ -470,6 +472,11 @@ export const api = {
 		to_time: string | null = null,
 		min_level: LogSeverity | null = null,
 		offset: number | null = null,
+		device_ids?: number[] | null,
+		group_ids?: number[] | null,
+		severities?: LogSeverity[] | null,
+		rule_ids?: string[] | null,
+		states?: string[] | null,
 	) =>
 		call(
 			callOp('list_logs_api_v1_logs__get', {
@@ -481,7 +488,12 @@ export const api = {
 				...from_time ? { from_time } : {},
 				...to_time ? { to_time } : {},
 				...min_level ? { min_level } : {},
-				...offset !== null && offset !== undefined ? { offset } : {}
+				...offset !== null && offset !== undefined ? { offset } : {},
+				...device_ids && device_ids.length > 0 ? { device_ids } : {},
+				...group_ids && group_ids.length > 0 ? { group_ids } : {},
+				...severities && severities.length > 0 ? { severities } : {},
+				...rule_ids && rule_ids.length > 0 ? { rule_ids } : {},
+				...states && states.length > 0 ? { states } : {}
 			}
 		}
 			})
@@ -492,12 +504,39 @@ export const api = {
 		from_time: string | null = null,
 		to_time: string | null = null,
 		min_level: LogSeverity | null = null,
+		device_ids?: number[] | null,
+		group_ids?: number[] | null,
+		severities?: LogSeverity[] | null,
+		rule_ids?: string[] | null,
+		states?: string[] | null,
 	) =>
 		call(
 			callOp('get_logs_count_api_v1_logs_count_get', {
 		params: {
 			query: {
 				...device_id ? { device_id } : {},
+				...from_time ? { from_time } : {},
+				...to_time ? { to_time } : {},
+				...min_level ? { min_level } : {},
+				...device_ids && device_ids.length > 0 ? { device_ids } : {},
+				...group_ids && group_ids.length > 0 ? { group_ids } : {},
+				...severities && severities.length > 0 ? { severities } : {},
+				...rule_ids && rule_ids.length > 0 ? { rule_ids } : {},
+				...states && states.length > 0 ? { states } : {}
+			}
+		}
+			})
+		),
+
+	getLogsFilterOptions: (
+		from_time: string | null = null,
+		to_time: string | null = null,
+		min_level: LogSeverity | null = null,
+	) =>
+		call(
+			callOp('get_logs_filter_options_api_v1_logs_filter_options_get', {
+		params: {
+			query: {
 				...from_time ? { from_time } : {},
 				...to_time ? { to_time } : {},
 				...min_level ? { min_level } : {}

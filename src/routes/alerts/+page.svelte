@@ -7,12 +7,14 @@
 	import { showError, showFlash, user } from '$lib/store';
 	import { initAgeWasm, getStoredPrivateKey, decrypt, encrypt } from '$lib/crypto';
 	import { decryptExclusion, encryptExclusion } from '$lib/exclusionHelpers';
+	import { getAlertStates } from '$lib/alertHelpers';
 	import { LogManager } from '$lib/logManager.svelte';
 	import { formatFullDateTime, mapSeverityToNumber, toLocalISOString, toUTCISOString } from '$lib/utils';
 	import ExclusionModal from '$lib/components/ExclusionModal.svelte';
 	import AlertDetail from '$lib/components/AlertDetail.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
+	import Icon from '@iconify/svelte';
 
 	// Parse URL hash synchronously before Svelte state initialization
 	const initialHash = typeof window !== 'undefined' ? window.location.hash : '';
@@ -20,7 +22,12 @@
 	const initialQ = hashParams.get('q');
 	const initialFrom = hashParams.get('from');
 	const initialTo = hashParams.get('to');
-	const hasHashParams = !!(initialQ || initialFrom || initialTo);
+	const initialSeverity = hashParams.get('severity')?.split(',').filter(Boolean) || [];
+	const initialGroup = hashParams.get('group')?.split(',').map(Number).filter(Boolean) || [];
+	const initialDevice = hashParams.get('device')?.split(',').map(Number).filter(Boolean) || [];
+	const initialRule = hashParams.get('rule')?.split(',').filter(Boolean) || [];
+	const initialState = hashParams.get('state')?.split(',').filter(Boolean) || [];
+	const hasHashParams = !!(initialQ || initialFrom || initialTo || initialSeverity.length || initialGroup.length || initialDevice.length || initialRule.length || initialState.length);
 
 	const getDefaultFromTime = () => {
 		const now = new Date();
@@ -41,6 +48,28 @@
 	let privateKey = $state<string | null>(null);
 
 	let searchQuery = $state(initialQ || '');
+
+	// Quick filter state
+	let severityFilters = $state<string[]>(initialSeverity);
+	let groupFilters = $state<number[]>(initialGroup);
+	let deviceFilters = $state<number[]>(initialDevice);
+	let ruleFilters = $state<string[]>(initialRule);
+	let stateFilters = $state<string[]>(initialState);
+
+	// Collapsible & dropdown states
+	let showAdvancedCollapsible = $state(!!initialQ);
+	let showSeverityDropdown = $state(false);
+	let showGroupDropdown = $state(false);
+	let showDeviceDropdown = $state(false);
+	let showRuleDropdown = $state(false);
+	let showStateDropdown = $state(false);
+
+	// Available filter options (valid for selected time range)
+	let availableSeverities = $state<string[]>([]);
+	let availableGroups = $state<Array<{ id: number; name: string }>>([]);
+	let availableDevices = $state<Array<{ id: number; name: string }>>([]);
+	let availableRules = $state<Array<{ id: string; name: string }>>([]);
+	let availableStates = $state<string[]>([]);
 
 	let selectedLog = $state<Log | null>(null);
 	let resolution = $state<string>('none');
@@ -69,6 +98,15 @@
 		userTeamsForPermission.some((t: { permission_pack?: string | null }) => t.permission_pack === 'write')
 	);
 
+	let hasActiveFilters = $derived(
+		severityFilters.length > 0 ||
+		groupFilters.length > 0 ||
+		deviceFilters.length > 0 ||
+		ruleFilters.length > 0 ||
+		stateFilters.length > 0 ||
+		searchQuery.trim().length > 0
+	);
+
 	function showBrowserNotification(log: Log, devObj: Device | undefined) {
 		if (typeof window !== 'undefined' && 'Notification' in window) {
 			if (Notification.permission === 'granted') {
@@ -79,6 +117,221 @@
 				});
 			}
 		}
+	}
+
+	function closeAllDropdowns() {
+		showSeverityDropdown = false;
+		showGroupDropdown = false;
+		showDeviceDropdown = false;
+		showRuleDropdown = false;
+		showStateDropdown = false;
+	}
+
+	function toggleDropdown(type: 'severity' | 'group' | 'device' | 'rule' | 'state') {
+		const current =
+			type === 'severity' ? showSeverityDropdown :
+			type === 'group' ? showGroupDropdown :
+			type === 'device' ? showDeviceDropdown :
+			type === 'rule' ? showRuleDropdown :
+			showStateDropdown;
+
+		closeAllDropdowns();
+		if (!current) {
+			if (type === 'severity') showSeverityDropdown = true;
+			if (type === 'group') showGroupDropdown = true;
+			if (type === 'device') showDeviceDropdown = true;
+			if (type === 'rule') showRuleDropdown = true;
+			if (type === 'state') showStateDropdown = true;
+		}
+	}
+
+	function getSeverityBadgeClass(sev: string): string {
+		const s = sev?.toLowerCase();
+		if (s === 'critical' || s === 'high') return 'bg-danger text-white';
+		if (s === 'medium') return 'bg-warning text-dark';
+		if (s === 'low') return 'bg-info text-dark';
+		return 'bg-secondary text-white';
+	}
+
+	function getStateBadgeClass(st: string): string {
+		const s = st?.toLowerCase();
+		if (s === 'tp') return 'bg-danger text-white';
+		if (s === 'fp') return 'bg-success text-white';
+		if (s === 'read') return 'bg-secondary text-white';
+		if (s === 'excluded') return 'bg-info text-white';
+		return 'bg-primary text-white';
+	}
+
+	async function loadFilterOptions() {
+		const fromUtc = fromTime ? toUTCISOString(fromTime) : null;
+		const toUtc = toTime ? toUTCISOString(toTime) : null;
+
+		let optionsLoaded = false;
+		try {
+			if (typeof api.getLogsFilterOptions === 'function') {
+				const res = await api.getLogsFilterOptions(fromUtc, toUtc);
+				if (res) {
+					availableSeverities = res.severities || [];
+					availableGroups = (res.groups || []).map((g) => ({ id: Number(g.id), name: g.name }));
+					availableDevices = (res.devices || []).map((d) => ({ id: Number(d.id), name: d.name }));
+					availableRules = res.rules || [];
+					availableStates = res.states || [];
+					optionsLoaded = true;
+				}
+			}
+		} catch (e) {
+			console.error('Failed to load filter options from backend:', e);
+		}
+
+		if (!optionsLoaded || availableSeverities.length === 0) {
+			const sevs = new Set<string>();
+			const grps = new Map<number, string>();
+			const devs = new Map<number, string>();
+			const rls = new Map<string, string>();
+			const sts = new Set<string>();
+
+			if (logManager) {
+				for (const log of logManager.logs) {
+					if (log.severity) sevs.add(log.severity.toLowerCase());
+					const dev = logManager.deviceMap.get(log.device_id);
+					if (dev) {
+						devs.set(dev.id, dev.name);
+						const devGroups = (dev as any).group_ids || [];
+						for (const gid of devGroups) {
+							const gObj = userGroups.find((g) => g.id === gid);
+							if (gObj) grps.set(gid, gObj.name);
+						}
+					}
+					if (log.excluded_by?.group) {
+						grps.set(log.excluded_by.group.id, log.excluded_by.group.name);
+					}
+
+					const alertObj = logManager.getAlertObject(log);
+					const alertData = typeof alertObj.alert === 'object' && alertObj.alert !== null ? alertObj.alert : {};
+					const rName = alertData['rule.name'] || alertData?.rule?.name || log.triggered_rule?.rule_id || log.rule_id;
+					if (rName) {
+						rls.set(String(rName), String(rName));
+					}
+
+					const states = getAlertStates(log, $user?.extended_edr_enabled ?? false);
+					for (const s of states) sts.add(s);
+				}
+			}
+
+			if (availableSeverities.length === 0) availableSeverities = Array.from(sevs);
+			if (availableGroups.length === 0) availableGroups = Array.from(grps.entries()).map(([id, name]) => ({ id, name }));
+			if (availableDevices.length === 0) availableDevices = Array.from(devs.entries()).map(([id, name]) => ({ id, name }));
+			if (availableRules.length === 0) availableRules = Array.from(rls.entries()).map(([id, name]) => ({ id, name }));
+			if (availableStates.length === 0) availableStates = Array.from(sts);
+		}
+
+		if (logManager && logManager.logs.length > 0) {
+			for (const log of logManager.logs) {
+				if (log.severity && !availableSeverities.includes(log.severity.toLowerCase())) {
+					availableSeverities = [...availableSeverities, log.severity.toLowerCase()];
+				}
+				const dev = logManager.deviceMap.get(log.device_id);
+				if (dev && !availableDevices.some((d) => d.id === dev.id)) {
+					availableDevices = [...availableDevices, { id: dev.id, name: dev.name }];
+				}
+				const alertObj = logManager.getAlertObject(log);
+				const alertData = typeof alertObj.alert === 'object' && alertObj.alert !== null ? alertObj.alert : {};
+				const rName = alertData['rule.name'] || alertData?.rule?.name || log.triggered_rule?.rule_id || log.rule_id;
+				if (rName && !availableRules.some((r) => r.name.toLowerCase() === String(rName).toLowerCase() || r.id === String(rName))) {
+					availableRules = [...availableRules, { id: String(rName), name: String(rName) }];
+				}
+				const states = getAlertStates(log, $user?.extended_edr_enabled ?? false);
+				for (const s of states) {
+					if (!availableStates.includes(s)) {
+						availableStates = [...availableStates, s];
+					}
+				}
+			}
+		}
+	}
+
+	async function triggerFilterSearch(page = 1, forceReset = false) {
+		if (!logManager) return;
+		await logManager.performSearch(
+			fromTime,
+			toTime,
+			null,
+			page,
+			$user?.extended_edr_enabled ?? false,
+			{
+				severities: severityFilters,
+				groupIds: groupFilters,
+				deviceIds: deviceFilters,
+				rules: ruleFilters,
+				states: stateFilters,
+				searchQuery: searchQuery
+			},
+			forceReset
+		);
+		await loadFilterOptions();
+	}
+
+	function toggleSeverity(sev: string) {
+		if (severityFilters.includes(sev)) {
+			severityFilters = severityFilters.filter((s) => s !== sev);
+		} else {
+			severityFilters = [...severityFilters, sev];
+		}
+		triggerFilterSearch(1);
+	}
+
+	function toggleGroup(id: number) {
+		if (groupFilters.includes(id)) {
+			groupFilters = groupFilters.filter((g) => g !== id);
+		} else {
+			groupFilters = [...groupFilters, id];
+		}
+		triggerFilterSearch(1);
+	}
+
+	function toggleDevice(id: number) {
+		if (deviceFilters.includes(id)) {
+			deviceFilters = deviceFilters.filter((d) => d !== id);
+		} else {
+			deviceFilters = [...deviceFilters, id];
+		}
+		triggerFilterSearch(1);
+	}
+
+	function toggleRule(rule: string) {
+		if (ruleFilters.includes(rule)) {
+			ruleFilters = ruleFilters.filter((r) => r !== rule);
+		} else {
+			ruleFilters = [...ruleFilters, rule];
+		}
+		triggerFilterSearch(1);
+	}
+
+	function toggleState(st: string) {
+		if (stateFilters.includes(st)) {
+			stateFilters = stateFilters.filter((s) => s !== st);
+		} else {
+			stateFilters = [...stateFilters, st];
+		}
+		triggerFilterSearch(1);
+	}
+
+	function clearAllFilters() {
+		severityFilters = [];
+		groupFilters = [];
+		deviceFilters = [];
+		ruleFilters = [];
+		stateFilters = [];
+		searchQuery = '';
+		triggerFilterSearch(1, true);
+	}
+
+	let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	function handleSearchInput() {
+		if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+		searchDebounceTimer = setTimeout(() => {
+			triggerFilterSearch(1);
+		}, 250);
 	}
 
 	function syncFromHash() {
@@ -100,7 +353,17 @@
 		} else {
 			toTime = hasHashParams ? null : getDefaultToTime();
 		}
-		
+
+		severityFilters = hashParams.get('severity')?.split(',').filter(Boolean) || [];
+		groupFilters = hashParams.get('group')?.split(',').map(Number).filter(Boolean) || [];
+		deviceFilters = hashParams.get('device')?.split(',').map(Number).filter(Boolean) || [];
+		ruleFilters = hashParams.get('rule')?.split(',').filter(Boolean) || [];
+		stateFilters = hashParams.get('state')?.split(',').filter(Boolean) || [];
+
+		if (searchQuery) {
+			showAdvancedCollapsible = true;
+		}
+
 		const focused = hashParams.get('focused_alert');
 		if (!focused) {
 			selectedLog = null;
@@ -117,6 +380,9 @@
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('hashchange', syncFromHash);
 			delete (window as any)._radegast_alert_page_state;
+		}
+		if (searchDebounceTimer) {
+			clearTimeout(searchDebounceTimer);
 		}
 	});
 
@@ -143,6 +409,7 @@
 							success: true,
 							parsed: decrypted
 						};
+						loadFilterOptions();
 						selectLog(mockLog);
 					},
 					cleanupMockAlert: (mockLogId: number) => {
@@ -162,7 +429,8 @@
 			userTeamsForPermission = await api.listTeams();
 			userGroups = await api.listGroups();
 
-			await performSearch();
+			await loadFilterOptions();
+			await triggerFilterSearch(1);
 
 			const initialFocusedAlert = hashParams.get('focused_alert');
 			if (initialFocusedAlert && logManager) {
@@ -184,26 +452,27 @@
 		}
 	});
 
-	async function performSearch() {
-		if (!logManager) return;
-		await logManager.performSearch(fromTime, toTime);
-		await logManager.runFilter(searchQuery);
-	}
-
 	$effect(() => {
 		if (logManager) {
 			const _ = logManager.logs;
-			logManager.runFilter(searchQuery);
+			if (logManager.logs.length > 0 && logManager.allMatchedLogs.length === 0) {
+				logManager.runFilter(searchQuery, $user?.extended_edr_enabled ?? false);
+			}
 		}
 	});
 
-	// Reactively update the URL hash when search inputs change
+	// Reactively update the URL hash when search inputs or quick filters change
 	$effect(() => {
 		if (!initialized || typeof window === 'undefined') return;
 		const params = new URLSearchParams();
 		if (searchQuery) params.set('q', searchQuery);
 		if (fromTime) params.set('from', toUTCISOString(fromTime));
 		if (toTime) params.set('to', toUTCISOString(toTime));
+		if (severityFilters.length > 0) params.set('severity', severityFilters.join(','));
+		if (groupFilters.length > 0) params.set('group', groupFilters.join(','));
+		if (deviceFilters.length > 0) params.set('device', deviceFilters.join(','));
+		if (ruleFilters.length > 0) params.set('rule', ruleFilters.join(','));
+		if (stateFilters.length > 0) params.set('state', stateFilters.join(','));
 		if (selectedLog) params.set('focused_alert', String(selectedLog.id));
 		
 		const hash = params.toString();
@@ -644,6 +913,15 @@
 
 </script>
 
+<svelte:window
+	onclick={(e) => {
+		const target = e.target as HTMLElement;
+		if (!target.closest('.dropdown')) {
+			closeAllDropdowns();
+		}
+	}}
+></svelte:window>
+
 <svelte:head>
 	<title>Threat Triage - Radegast</title>
 </svelte:head>
@@ -689,33 +967,316 @@
 			<!-- Left Pane: Alert List -->
 			<div class="left-pane">
 				<div class="mb-3" data-tour="alert-filters">
-					<input
-
-						type="text"
-						class="form-control mb-2"
-						placeholder="Filter alerts (JSONata)..."
-						bind:value={searchQuery}
-					/>
-					<div class="row g-2">
+					<div class="row g-2 mb-2">
 						<div class="col-6">
-						<label for="alerts-from-time" class="form-label small fw-bold mb-1">From</label>
+							<label for="alerts-from-time" class="form-label small fw-bold mb-1">From</label>
 							<input
 								id="alerts-from-time"
 								type="datetime-local"
 								class="form-control form-control-sm"
 								bind:value={fromTime}
-								onchange={() => logManager?.performSearch(fromTime, toTime, null, 1)}
+								onchange={() => { loadFilterOptions(); triggerFilterSearch(1); }}
 							/>
 						</div>
 						<div class="col-6">
-						<label for="alerts-to-time" class="form-label small fw-bold mb-1">To</label>
+							<label for="alerts-to-time" class="form-label small fw-bold mb-1">To</label>
 							<input
 								id="alerts-to-time"
 								type="datetime-local"
 								class="form-control form-control-sm"
 								bind:value={toTime}
-								onchange={() => logManager?.performSearch(fromTime, toTime, null, 1)}
+								onchange={() => { loadFilterOptions(); triggerFilterSearch(1); }}
 							/>
+						</div>
+					</div>
+
+					<!-- Quick Filter Badges / Dropdowns -->
+					<div class="row g-2 mb-2 align-items-center">
+						<!-- Severity Dropdown -->
+						<div class="col" style="min-width: 0;">
+							<div class="dropdown h-100">
+								<button
+									class="btn btn-sm btn-outline-secondary dropdown-toggle w-100 d-flex align-items-center justify-content-between {showSeverityDropdown ? 'show' : ''} {severityFilters.length > 0 ? 'border-primary text-primary fw-semibold' : ''}"
+									type="button"
+									onclick={(e) => { e.stopPropagation(); toggleDropdown('severity'); }}
+									aria-expanded={showSeverityDropdown}
+								>
+									<span class="text-truncate">
+										{#if severityFilters.length === 0}
+											Severity
+										{:else if severityFilters.length === 1}
+											{severityFilters[0]}
+										{:else}
+											Severity ({severityFilters.length})
+										{/if}
+									</span>
+								</button>
+								{#if showSeverityDropdown}
+									<!-- svelte-ignore a11y_click_events_have_key_events -->
+									<div
+										class="dropdown-menu shadow-sm p-2 show"
+										onclick={(e) => e.stopPropagation()}
+										style="min-width: 170px; max-height: 250px; overflow-y: auto;"
+										role="menu"
+										tabindex="-1"
+									>
+										{#each availableSeverities as sev}
+											<label class="dropdown-item d-flex align-items-center gap-2 py-1 px-2" style="cursor: pointer;">
+												<input
+													type="checkbox"
+													checked={severityFilters.includes(sev)}
+													onchange={() => toggleSeverity(sev)}
+												/>
+												<span class="badge {getSeverityBadgeClass(sev)} text-uppercase" style="font-size: 0.7rem;">
+													{sev}
+												</span>
+											</label>
+										{/each}
+										{#if availableSeverities.length === 0}
+											<div class="text-muted small px-2 py-1">No severities in range</div>
+										{/if}
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						<!-- Group Dropdown -->
+						<div class="col" style="min-width: 0;">
+							<div class="dropdown h-100">
+								<button
+									class="btn btn-sm btn-outline-secondary dropdown-toggle w-100 d-flex align-items-center justify-content-between {showGroupDropdown ? 'show' : ''} {groupFilters.length > 0 ? 'border-primary text-primary fw-semibold' : ''}"
+									type="button"
+									onclick={(e) => { e.stopPropagation(); toggleDropdown('group'); }}
+									aria-expanded={showGroupDropdown}
+								>
+									<span class="text-truncate" title={groupFilters.length === 1 ? (availableGroups.find((g) => g.id === groupFilters[0])?.name || `Group #${groupFilters[0]}`) : undefined}>
+										{#if groupFilters.length === 0}
+											Group
+										{:else if groupFilters.length === 1}
+											{availableGroups.find((g) => g.id === groupFilters[0])?.name || `Group #${groupFilters[0]}`}
+										{:else}
+											Group ({groupFilters.length})
+										{/if}
+									</span>
+								</button>
+								{#if showGroupDropdown}
+									<!-- svelte-ignore a11y_click_events_have_key_events -->
+									<div
+										class="dropdown-menu shadow-sm p-2 show"
+										onclick={(e) => e.stopPropagation()}
+										style="min-width: 180px; max-height: 250px; overflow-y: auto;"
+										role="menu"
+										tabindex="-1"
+									>
+										{#each availableGroups as group}
+											<label class="dropdown-item d-flex align-items-center gap-2 py-1 px-2" style="cursor: pointer;">
+												<input
+													type="checkbox"
+													checked={groupFilters.includes(group.id)}
+													onchange={() => toggleGroup(group.id)}
+												/>
+												<span class="text-truncate small">{group.name}</span>
+											</label>
+										{/each}
+										{#if availableGroups.length === 0}
+											<div class="text-muted small px-2 py-1">No groups in range</div>
+										{/if}
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						<!-- Device Dropdown -->
+						<div class="col" style="min-width: 0;">
+							<div class="dropdown h-100">
+								<button
+									class="btn btn-sm btn-outline-secondary dropdown-toggle w-100 d-flex align-items-center justify-content-between {showDeviceDropdown ? 'show' : ''} {deviceFilters.length > 0 ? 'border-primary text-primary fw-semibold' : ''}"
+									type="button"
+									onclick={(e) => { e.stopPropagation(); toggleDropdown('device'); }}
+									aria-expanded={showDeviceDropdown}
+								>
+									<span class="text-truncate" title={deviceFilters.length === 1 ? (availableDevices.find((d) => d.id === deviceFilters[0])?.name || `Device #${deviceFilters[0]}`) : undefined}>
+										{#if deviceFilters.length === 0}
+											Device
+										{:else if deviceFilters.length === 1}
+											{availableDevices.find((d) => d.id === deviceFilters[0])?.name || `Device #${deviceFilters[0]}`}
+										{:else}
+											Device ({deviceFilters.length})
+										{/if}
+									</span>
+								</button>
+								{#if showDeviceDropdown}
+									<!-- svelte-ignore a11y_click_events_have_key_events -->
+									<div
+										class="dropdown-menu shadow-sm p-2 show"
+										onclick={(e) => e.stopPropagation()}
+										style="min-width: 180px; max-height: 250px; overflow-y: auto;"
+										role="menu"
+										tabindex="-1"
+									>
+										{#each availableDevices as dev}
+											<label class="dropdown-item d-flex align-items-center gap-2 py-1 px-2" style="cursor: pointer;">
+												<input
+													type="checkbox"
+													checked={deviceFilters.includes(dev.id)}
+													onchange={() => toggleDevice(dev.id)}
+												/>
+												<span class="text-truncate small">{dev.name}</span>
+											</label>
+										{/each}
+										{#if availableDevices.length === 0}
+											<div class="text-muted small px-2 py-1">No devices in range</div>
+										{/if}
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						<!-- Rule Dropdown -->
+						<div class="col" style="min-width: 0;">
+							<div class="dropdown h-100">
+								<button
+									class="btn btn-sm btn-outline-secondary dropdown-toggle w-100 d-flex align-items-center justify-content-between {showRuleDropdown ? 'show' : ''} {ruleFilters.length > 0 ? 'border-primary text-primary fw-semibold' : ''}"
+									type="button"
+									onclick={(e) => { e.stopPropagation(); toggleDropdown('rule'); }}
+									aria-expanded={showRuleDropdown}
+								>
+									<span class="text-truncate" title={ruleFilters.length === 1 ? (availableRules.find((r) => r.id === ruleFilters[0] || r.name === ruleFilters[0])?.name || ruleFilters[0]) : undefined}>
+										{#if ruleFilters.length === 0}
+											Rule
+										{:else if ruleFilters.length === 1}
+											{availableRules.find((r) => r.id === ruleFilters[0] || r.name === ruleFilters[0])?.name || ruleFilters[0]}
+										{:else}
+											Rule ({ruleFilters.length})
+										{/if}
+									</span>
+								</button>
+								{#if showRuleDropdown}
+									<!-- svelte-ignore a11y_click_events_have_key_events -->
+									<div
+										class="dropdown-menu shadow-sm p-2 show"
+										onclick={(e) => e.stopPropagation()}
+										style="min-width: 220px; max-height: 250px; overflow-y: auto;"
+										role="menu"
+										tabindex="-1"
+									>
+										{#each availableRules as rule}
+											<label class="dropdown-item d-flex align-items-center gap-2 py-1 px-2" style="cursor: pointer;">
+												<input
+													type="checkbox"
+													checked={ruleFilters.includes(rule.name) || ruleFilters.includes(rule.id)}
+													onchange={() => toggleRule(rule.name)}
+												/>
+												<span class="text-truncate small" title={rule.name}>{rule.name}</span>
+											</label>
+										{/each}
+										{#if availableRules.length === 0}
+											<div class="text-muted small px-2 py-1">No rules in range</div>
+										{/if}
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						<!-- State Dropdown -->
+						<div class="col" style="min-width: 0;">
+							<div class="dropdown h-100">
+								<button
+									class="btn btn-sm btn-outline-secondary dropdown-toggle w-100 d-flex align-items-center justify-content-between {showStateDropdown ? 'show' : ''} {stateFilters.length > 0 ? 'border-primary text-primary fw-semibold' : ''}"
+									type="button"
+									onclick={(e) => { e.stopPropagation(); toggleDropdown('state'); }}
+									aria-expanded={showStateDropdown}
+								>
+									<span class="text-truncate">
+										{#if stateFilters.length === 0}
+											State
+										{:else if stateFilters.length === 1}
+											{stateFilters[0]}
+										{:else}
+											State ({stateFilters.length})
+										{/if}
+									</span>
+								</button>
+								{#if showStateDropdown}
+									<!-- svelte-ignore a11y_click_events_have_key_events -->
+									<div
+										class="dropdown-menu dropdown-menu-end shadow-sm p-2 show"
+										onclick={(e) => e.stopPropagation()}
+										style="min-width: 170px; max-height: 250px; overflow-y: auto;"
+										role="menu"
+										tabindex="-1"
+									>
+										{#each availableStates as st}
+											<label class="dropdown-item d-flex align-items-center gap-2 py-1 px-2" style="cursor: pointer;">
+												<input
+													type="checkbox"
+													checked={stateFilters.includes(st)}
+													onchange={() => toggleState(st)}
+												/>
+												<span class="badge {getStateBadgeClass(st)} text-uppercase" style="font-size: 0.7rem;">
+													{st}
+												</span>
+											</label>
+										{/each}
+										{#if availableStates.length === 0}
+											<div class="text-muted small px-2 py-1">No states in range</div>
+										{/if}
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						{#if hasActiveFilters}
+							<div class="col-auto">
+								<button
+									class="btn btn-sm btn-outline-danger"
+									type="button"
+									onclick={clearAllFilters}
+									title="Clear all filters"
+								>
+									Clear
+								</button>
+							</div>
+						{/if}
+					</div>
+
+					<!-- Advanced Filters Collapsible (JSONata) -->
+					<div class="mb-1">
+						<button
+							type="button"
+							class="btn btn-sm btn-link text-decoration-none p-0 d-inline-flex align-items-center gap-1 text-body-secondary fw-semibold"
+							onclick={() => { showAdvancedCollapsible = !showAdvancedCollapsible; }}
+							aria-expanded={showAdvancedCollapsible}
+						>
+							<Icon icon={showAdvancedCollapsible ? "lucide:chevron-down" : "lucide:chevron-right"} />
+							<span>Advanced Query (JSONata)</span>
+							{#if searchQuery.trim()}
+								<span class="badge bg-primary-subtle text-primary border border-primary-subtle" style="font-size: 0.7rem;">Active</span>
+							{/if}
+						</button>
+						<div class="collapse {showAdvancedCollapsible ? 'show' : ''} mt-2">
+							<div class="input-group">
+								<input
+									type="text"
+									class="form-control form-control-sm font-monospace"
+									placeholder="Filter alerts (JSONata)..."
+									bind:value={searchQuery}
+									oninput={handleSearchInput}
+								/>
+								{#if searchQuery}
+									<button
+										class="btn btn-outline-secondary btn-sm"
+										type="button"
+										title="Clear JSONata filter"
+										onclick={() => { searchQuery = ''; handleSearchInput(); }}
+									>
+										×
+									</button>
+								{/if}
+							</div>
+							{#if logManager?.searchError}
+								<div class="text-danger small mt-1">{logManager.searchError}</div>
+							{/if}
 						</div>
 					</div>
 				</div>
@@ -812,7 +1373,7 @@
 					<button
 						class="btn btn-outline-secondary btn-sm fw-bold"
 						disabled={logManager.currentPage <= 1 || logManager.loading}
-						onclick={() => logManager?.performSearch(fromTime, toTime, null, logManager.currentPage - 1)}
+						onclick={() => logManager && triggerFilterSearch(logManager.currentPage - 1)}
 					>« Prev</button>
 
 					<span class="small fw-semibold text-muted">Page {logManager.currentPage} of {logManager.totalPages} ({logManager.totalLogs} total)</span>
@@ -820,7 +1381,7 @@
 					<button
 						class="btn btn-outline-secondary btn-sm fw-bold"
 						disabled={logManager.currentPage >= logManager.totalPages || logManager.loading}
-						onclick={() => logManager?.performSearch(fromTime, toTime, null, logManager.currentPage + 1)}
+						onclick={() => logManager && triggerFilterSearch(logManager.currentPage + 1)}
 					>Next »</button>
 				</div>
 			</div>
