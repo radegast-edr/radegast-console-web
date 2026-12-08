@@ -116,6 +116,7 @@ vi.mock('$lib/api', () => ({
 		listGroups: vi.fn(),
 		getGroup: vi.fn(),
 		renameGroup: vi.fn(),
+		updateGroupQuota: vi.fn(),
 		unlinkGroupFromTeam: vi.fn(),
 		cancelInvitation: vi.fn(),
 		deleteGroup: vi.fn(),
@@ -147,6 +148,7 @@ vi.mock('$lib/api', () => ({
 		requestPasswordReset: vi.fn(),
 		confirmPasswordReset: vi.fn(),
 		adminListUsers: vi.fn(),
+		adminUpdateUserQuota: vi.fn(),
 		adminDeleteUser: vi.fn(),
 		adminResetUserPassword: vi.fn(),
 		adminListDevices: vi.fn(),
@@ -1055,6 +1057,95 @@ describe('Route Pages Load Verification', () => {
 		await waitFor(() => {
 			expect(goto).toHaveBeenCalledWith(expect.stringContaining('/server-error'));
 			expect(goto).not.toHaveBeenCalledWith(expect.stringContaining('/login'));
+		});
+	});
+
+	it('allows admin to edit and save user quota override', async () => {
+		const targetUser = {
+			id: 2,
+			email: 'member@example.com',
+			role: 'user',
+			verified: true,
+			total_space_used: 1024,
+			quota_bytes: null,
+			effective_quota_bytes: 500 * 1024 * 1024,
+			default_quota_bytes: 500 * 1024 * 1024
+		};
+		vi.mocked(api.adminListUsers).mockResolvedValue([targetUser] as any);
+		vi.mocked(api.adminUpdateUserQuota).mockResolvedValue({
+			...targetUser,
+			quota_bytes: 500 * 1024 * 1024,
+			effective_quota_bytes: 500 * 1024 * 1024
+		} as any);
+
+		render(Admin);
+		await waitFor(() => {
+			expect(screen.getByText('member@example.com')).toBeInTheDocument();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit Quota' }));
+		expect(screen.getByRole('option', { name: 'Default (500 MB)' })).toBeInTheDocument();
+		const modeSelect = screen.getByLabelText('Quota Mode');
+		await fireEvent.change(modeSelect, { target: { value: 'custom' } });
+		const limitInput = screen.getByLabelText('Limit');
+		await fireEvent.input(limitInput, { target: { value: '500' } });
+		const unitSelect = screen.getByLabelText('Quota unit');
+		await fireEvent.change(unitSelect, { target: { value: 'MB' } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Quota' }));
+
+		await waitFor(() => {
+			expect(api.adminUpdateUserQuota).toHaveBeenCalledWith(2, 500 * 1024 * 1024);
+		});
+	});
+
+	it('allows group admin to configure group overall and per-device quotas', async () => {
+		const grp = {
+			id: 1,
+			name: 'Quota Group',
+			total_space_used: 2048,
+			quota_bytes: null,
+			effective_quota_bytes: null,
+			default_quota_bytes: null,
+			device_quota_bytes: null,
+			effective_device_quota_bytes: 1024 * 1024 * 1024,
+			default_device_quota_bytes: 1024 * 1024 * 1024,
+			user_has_admin: true,
+			teams: [{ id: 1, name: 'Admin Team', permission_admin: 'write' }],
+			devices: [],
+			exclusions: [],
+			prevention_allowlists: []
+		};
+		vi.mocked(api.getGroup).mockResolvedValue(grp as any);
+		vi.mocked(api.listTeams).mockResolvedValue([{ id: 1, name: 'Admin Team', permission_admin: 'write' }] as any);
+		vi.mocked(api.listDevices).mockResolvedValue([]);
+		vi.mocked(api.listEnabledPacks).mockResolvedValue([]);
+		vi.mocked(api.updateGroupQuota).mockResolvedValue({
+			...grp,
+			quota_bytes: 2 * 1024 * 1024 * 1024,
+			effective_quota_bytes: 2 * 1024 * 1024 * 1024,
+			device_quota_bytes: -1,
+			effective_device_quota_bytes: null
+		} as any);
+
+		render(GroupDetail);
+		await waitFor(() => {
+			expect(screen.getByText('Storage Quotas')).toBeInTheDocument();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Configure Quotas' }));
+		expect(screen.getByRole('option', { name: 'Default (Unlimited)' })).toBeInTheDocument();
+		expect(screen.getByRole('option', { name: 'Default (1.0 GB)' })).toBeInTheDocument();
+		await fireEvent.change(screen.getByLabelText('Group Overall Quota'), { target: { value: 'custom' } });
+		await fireEvent.input(screen.getByLabelText('Group overall quota value'), { target: { value: '2' } });
+		await fireEvent.change(screen.getByLabelText('Per-Device Quota'), { target: { value: 'unlimited' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Quotas' }));
+
+		await waitFor(() => {
+			expect(api.updateGroupQuota).toHaveBeenCalledWith(1, {
+				quota_bytes: 2 * 1024 * 1024 * 1024,
+				device_quota_bytes: -1
+			});
 		});
 	});
 });

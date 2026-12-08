@@ -337,6 +337,11 @@ export const api = {
 		data: { response_enabled: boolean; response_min_severity: string }
 	) => call(callOp('update_group_response_api_v1_groups__group_id__response_patch', { params: { path: { group_id } }, body: data })),
 
+	updateGroupQuota: (
+		group_id: number,
+		data: { quota_bytes?: number | null; device_quota_bytes?: number | null }
+	) => call(callOp('update_group_quota_api_v1_groups__group_id__quota_patch', { params: { path: { group_id } }, body: data })),
+
 	unlinkGroupFromTeam: (
 		group_id: number,
 		team_id: number,
@@ -629,6 +634,9 @@ export const api = {
 
 	adminResetUserPassword: (user_id: number) =>
 		call(callOp('reset_user_password_api_v1_admin_users__user_id__reset_password_post', { params: { path: { user_id } } })),
+
+	adminUpdateUserQuota: (user_id: number, quota_bytes: number | null) =>
+		call(callOp('update_user_quota_api_v1_admin_users__user_id__quota_patch', { params: { path: { user_id } }, body: { quota_bytes } })),
 
 	adminListDevices: () =>
 		call(callOp('list_all_devices_api_v1_admin_devices_get', {})),

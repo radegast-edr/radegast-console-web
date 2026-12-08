@@ -18,7 +18,7 @@
 	import { initAgeWasm, generateKeypair, storePrivateKey, aesEncrypt, getStoredPublicKey } from '$lib/crypto';
 	import Modal from '$lib/components/Modal.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
-	import { formatBytes } from '$lib/utils';
+	import { formatBytes, formatQuota } from '$lib/utils';
 
 	function restartOnboardingTour() {
 		showOnboarding.set(true);
@@ -526,8 +526,23 @@
 			<div class="col-md-6">
 				<div class="d-flex align-items-center gap-2">
 					<span class="fw-semibold">Space Used:</span>
-					<span class="badge bg-secondary font-monospace fs-6">{formatBytes($user?.total_space_used)}</span>
+					<span class="badge bg-secondary font-monospace fs-6">
+						{formatBytes($user?.total_space_used)} / {formatQuota($user?.effective_quota_bytes)}
+					</span>
 				</div>
+				{#if $user?.effective_quota_bytes !== null && $user?.effective_quota_bytes !== undefined && $user.effective_quota_bytes > 0}
+					{@const pct = Math.min(100, Math.round((($user?.total_space_used || 0) / $user.effective_quota_bytes) * 100))}
+					<div class="progress mt-2" style="height: 6px;">
+						<div
+							class="progress-bar {pct >= 90 ? 'bg-danger' : 'bg-info'}"
+							role="progressbar"
+							style="width: {pct}%;"
+							aria-valuenow={pct}
+							aria-valuemin="0"
+							aria-valuemax="100"
+						></div>
+					</div>
+				{/if}
 				<div class="text-body-secondary small mt-1">
 					Total storage used across all unique devices in teams you administer.
 				</div>

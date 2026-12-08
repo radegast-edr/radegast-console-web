@@ -5,7 +5,7 @@
 	import { showFlash, showError } from '$lib/store';
 	import Modal from '$lib/components/Modal.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
-	import { formatBytes } from '$lib/utils';
+	import { formatBytes, formatQuota } from '$lib/utils';
 
 	let loading = $state(true);
 	let groups = $state<Group[]>([]);
@@ -82,6 +82,8 @@
 			<tr>
 				<th>Name</th>
 				<th>Space Used</th>
+				<th>Group Quota</th>
+				<th>Per-Device Quota</th>
 				<th>Actions</th>
 			</tr>
 		</thead>
@@ -90,6 +92,8 @@
 				<tr>
 					<td><a href={resolve(`/groups/${group.id}`)}>{group.name}</a></td>
 					<td>{formatBytes(group.total_space_used)}</td>
+					<td>{formatQuota(group.effective_quota_bytes)}</td>
+					<td>{formatQuota(group.effective_device_quota_bytes)}</td>
 
 					<td>
 						<a

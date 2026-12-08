@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { isDeviceActive, formatFullDateTime, matchesJsonata, mapSeverityToNumber, toLocalISOString, toUTCISOString, getDeviceStatus, sortDevices, formatBytes, calculateNextPageSize } from './utils';
+import { isDeviceActive, formatFullDateTime, matchesJsonata, mapSeverityToNumber, toLocalISOString, toUTCISOString, getDeviceStatus, sortDevices, formatBytes, formatQuota, getQuotaFormState, quotaFormToBytes, calculateNextPageSize } from './utils';
 
 describe('utils', () => {
 	describe('isDeviceActive', () => {
@@ -403,6 +403,27 @@ describe('utils', () => {
 		it('safely handles instant / 0ms responses without error', () => {
 			expect(calculateNextPageSize(100, 0, 0, 100)).toBe(150);
 			expect(calculateNextPageSize(100, 0, 1000, 100)).toBe(200);
+		});
+	});
+
+	describe('quota helpers', () => {
+		it('formats null, undefined, and negative values as Unlimited', () => {
+			expect(formatQuota(null)).toBe('Unlimited');
+			expect(formatQuota(undefined)).toBe('Unlimited');
+			expect(formatQuota(-1)).toBe('Unlimited');
+			expect(formatQuota(1024 * 1024)).toBe('1.0 MB');
+		});
+
+		it('maps stored quota_bytes to form state and back', () => {
+			expect(getQuotaFormState(null)).toEqual({ mode: 'default', value: '1', unit: 'GB' });
+			expect(getQuotaFormState(-1)).toEqual({ mode: 'unlimited', value: '1', unit: 'GB' });
+			expect(getQuotaFormState(2 * 1024 * 1024 * 1024)).toEqual({ mode: 'custom', value: '2', unit: 'GB' });
+			expect(getQuotaFormState(500 * 1024 * 1024)).toEqual({ mode: 'custom', value: '500', unit: 'MB' });
+
+			expect(quotaFormToBytes('default', '1', 'GB')).toBeNull();
+			expect(quotaFormToBytes('unlimited', '1', 'GB')).toBe(-1);
+			expect(quotaFormToBytes('custom', '500', 'MB')).toBe(500 * 1024 * 1024);
+			expect(quotaFormToBytes('custom', '2', 'GB')).toBe(2 * 1024 * 1024 * 1024);
 		});
 	});
 });

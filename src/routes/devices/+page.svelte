@@ -5,7 +5,7 @@
 	import { api, type Device } from '$lib/api';
 	import { showFlash, showError } from '$lib/store';
 	import Modal from '$lib/components/Modal.svelte';
-	import { isDeviceActive, formatFullDateTime, sortDevices, formatBytes } from '$lib/utils';
+	import { isDeviceActive, formatFullDateTime, sortDevices, formatBytes, formatQuota } from '$lib/utils';
 	import AgentSetupInstructions from '$lib/components/AgentSetupInstructions.svelte';
 
 	let devices = $state<Device[]>([]);
@@ -136,7 +136,7 @@
 				<td>{device.agent_version ?? 'N/A'}</td>
 				<td>{device.rustinel_version ?? 'N/A'}</td>
 				<td>{device.os ?? 'N/A'}</td>
-				<td>{formatBytes(device.total_space_used)}</td>
+				<td>{formatBytes(device.total_space_used)} / {formatQuota(device.effective_quota_bytes)}</td>
 				<td>
 					<button
 						class="btn btn-sm btn-outline-danger"

@@ -9,7 +9,16 @@
 	import { showFlash, showError, triggerKeyRefresh, user } from '$lib/store';
 	import Modal from '$lib/components/Modal.svelte';
 	import ExclusionModal from '$lib/components/ExclusionModal.svelte';
-	import { isDeviceActive, sortDevices, formatBytes } from '$lib/utils';
+	import {
+		isDeviceActive,
+		sortDevices,
+		formatBytes,
+		formatQuota,
+		getQuotaFormState,
+		quotaFormToBytes,
+		type QuotaMode,
+		type QuotaUnit
+	} from '$lib/utils';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import { initAgeWasm, generateKeypair, encrypt, decrypt, getStoredPrivateKey, getStoredPublicKey } from '$lib/crypto';
 	import { goto } from '$app/navigation';
@@ -45,10 +54,60 @@
 	});
 
 	let hasAdminWrite = $derived.by(() => {
-		if (!group || userTeams.length === 0) return false;
+		if (!group) return false;
+		if (group.user_has_admin) return true;
+		if (userTeams.length === 0) return false;
 		const userTeamIds = new Set(userTeams.map((t) => t.id));
 		return (group.teams ?? []).some((t: { id: number; permission_admin?: string | null }) => userTeamIds.has(t.id) && t.permission_admin === 'write');
 	});
+
+	// Storage Quotas Modal State
+	let showQuotaModal = $state(false);
+	let groupQuotaMode = $state<QuotaMode>('default');
+	let groupQuotaValue = $state('1');
+	let groupQuotaUnit = $state<QuotaUnit>('GB');
+	let deviceQuotaMode = $state<QuotaMode>('default');
+	let deviceQuotaValue = $state('1');
+	let deviceQuotaUnit = $state<QuotaUnit>('GB');
+	let savingGroupQuotas = $state(false);
+
+	function openQuotaModal() {
+		if (!group) return;
+		const gState = getQuotaFormState(group.quota_bytes);
+		groupQuotaMode = gState.mode;
+		groupQuotaValue = gState.value;
+		groupQuotaUnit = gState.unit;
+
+		const dState = getQuotaFormState(group.device_quota_bytes);
+		deviceQuotaMode = dState.mode;
+		deviceQuotaValue = dState.value;
+		deviceQuotaUnit = dState.unit;
+
+		showQuotaModal = true;
+	}
+
+	async function saveGroupQuotas() {
+		if (!group) return;
+		try {
+			savingGroupQuotas = true;
+			const quotaBytes = quotaFormToBytes(groupQuotaMode, groupQuotaValue, groupQuotaUnit);
+			const deviceQuotaBytes = quotaFormToBytes(deviceQuotaMode, deviceQuotaValue, deviceQuotaUnit);
+			const updated = await api.updateGroupQuota(group.id, {
+				quota_bytes: quotaBytes,
+				device_quota_bytes: deviceQuotaBytes
+			});
+			group.quota_bytes = updated.quota_bytes;
+			group.effective_quota_bytes = updated.effective_quota_bytes;
+			group.device_quota_bytes = updated.device_quota_bytes;
+			group.effective_device_quota_bytes = updated.effective_device_quota_bytes;
+			showQuotaModal = false;
+			showFlash('Group storage quotas updated');
+		} catch (e) {
+			showError((e as Error).message);
+		} finally {
+			savingGroupQuotas = false;
+		}
+	}
 
 	// Unsupported Agent Warning
 	let unsupportedDevices = $derived.by(() => {
@@ -715,9 +774,57 @@
 				<button class="btn btn-danger btn-sm" onclick={deleteGroup}>Delete Group</button>
 			{/if}
 		</div>
-		<p class="text-body-secondary mt-2 mb-0">
-			Space used: <span class="badge bg-secondary font-monospace">{formatBytes(group.total_space_used)}</span>
+		<p class="text-body-secondary mt-2 mb-0 d-flex flex-wrap align-items-center gap-2">
+			<span>
+				Space used: <span class="badge bg-secondary font-monospace">{formatBytes(group.total_space_used)} / {formatQuota(group.effective_quota_bytes)}</span>
+			</span>
+			<span>
+				Per-device quota: <span class="badge bg-secondary font-monospace">{formatQuota(group.effective_device_quota_bytes)}</span>
+			</span>
 		</p>
+	</div>
+
+	<!-- Storage Quotas section -->
+	<div class="card mb-4">
+		<div class="card-header d-flex justify-content-between align-items-center">
+			<h5 class="mb-0">Storage Quotas</h5>
+			{#if hasAdminWrite}
+				<button class="btn btn-sm btn-primary" onclick={openQuotaModal}>Configure Quotas</button>
+			{/if}
+		</div>
+		<div class="card-body">
+			<div class="row g-3">
+				<div class="col-md-6">
+					<div class="small text-body-secondary">Group Overall Quota</div>
+					<div class="fw-semibold font-monospace">
+						{formatQuota(group.effective_quota_bytes)}
+						{#if group.quota_bytes === -1}
+							<span class="badge bg-info text-dark ms-1">Override: Unlimited</span>
+						{:else if group.quota_bytes !== null && group.quota_bytes !== undefined}
+							<span class="badge bg-primary ms-1">Override</span>
+						{:else}
+							<span class="badge bg-body-secondary text-body ms-1">Default</span>
+						{/if}
+					</div>
+				</div>
+				<div class="col-md-6">
+					<div class="small text-body-secondary">Per-Device Quota</div>
+					<div class="fw-semibold font-monospace">
+						{formatQuota(group.effective_device_quota_bytes)}
+						{#if group.device_quota_bytes === -1}
+							<span class="badge bg-info text-dark ms-1">Override: Unlimited</span>
+						{:else if group.device_quota_bytes !== null && group.device_quota_bytes !== undefined}
+							<span class="badge bg-primary ms-1">Override</span>
+						{:else}
+							<span class="badge bg-body-secondary text-body ms-1">Default</span>
+						{/if}
+					</div>
+				</div>
+			</div>
+			<p class="text-body-secondary small mb-0 mt-2">
+				All devices inside this group share the per-device quota. If a device belongs to multiple groups, the smallest quota applies.
+			</p>
+		</div>
 	</div>
 
 	{#if unsupportedDevices.length > 0}
@@ -823,7 +930,7 @@
 										<span class="badge bg-success">Online</span>
 									{/if}
 								</td>
-								<td>{formatBytes(device.total_space_used)}</td>
+								<td>{formatBytes(device.total_space_used)} / {formatQuota(device.effective_quota_bytes)}</td>
 								<td>
 									<button
 										class="btn btn-sm btn-outline-danger"
@@ -1269,6 +1376,82 @@
 				>Enable Active Response</button>
 			</div>
 		</div>
+	</Modal>
+
+	<!-- Storage Quotas Modal -->
+	<Modal
+		show={showQuotaModal}
+		title="Configure Group Storage Quotas"
+		onClose={() => showQuotaModal = false}
+	>
+		<form
+			onsubmit={(e) => {
+				e.preventDefault();
+				saveGroupQuotas();
+			}}
+		>
+			<div class="mb-3">
+				<label for="groupOverallQuotaMode" class="form-label fw-bold small">Group Overall Quota</label>
+				<select id="groupOverallQuotaMode" class="form-select mb-2" bind:value={groupQuotaMode}>
+					<option value="default">Default ({formatQuota(group.default_quota_bytes)})</option>
+					<option value="unlimited">Unlimited</option>
+					<option value="custom">Custom Limit</option>
+				</select>
+				{#if groupQuotaMode === 'custom'}
+					<div class="input-group">
+						<input
+							type="number"
+							min="0"
+							step="1"
+							class="form-control"
+							bind:value={groupQuotaValue}
+							aria-label="Group overall quota value"
+							required
+						/>
+						<select class="form-select" style="max-width: 100px;" bind:value={groupQuotaUnit} aria-label="Group overall quota unit">
+							<option value="MB">MB</option>
+							<option value="GB">GB</option>
+						</select>
+					</div>
+				{/if}
+			</div>
+
+			<div class="mb-3">
+				<label for="groupDeviceQuotaMode" class="form-label fw-bold small">Per-Device Quota</label>
+				<select id="groupDeviceQuotaMode" class="form-select mb-2" bind:value={deviceQuotaMode}>
+					<option value="default">Default ({formatQuota(group.default_device_quota_bytes)})</option>
+					<option value="unlimited">Unlimited</option>
+					<option value="custom">Custom Limit</option>
+				</select>
+				{#if deviceQuotaMode === 'custom'}
+					<div class="input-group">
+						<input
+							type="number"
+							min="0"
+							step="1"
+							class="form-control"
+							bind:value={deviceQuotaValue}
+							aria-label="Per-device quota value"
+							required
+						/>
+						<select class="form-select" style="max-width: 100px;" bind:value={deviceQuotaUnit} aria-label="Per-device quota unit">
+							<option value="MB">MB</option>
+							<option value="GB">GB</option>
+						</select>
+					</div>
+				{/if}
+				<div class="form-text small text-body-secondary">
+					Applies to every device in this group. Devices in multiple groups use the smallest quota.
+				</div>
+			</div>
+
+			<div class="d-flex gap-2 justify-content-end">
+				<button type="button" class="btn btn-outline-secondary btn-sm" onclick={() => showQuotaModal = false}>Cancel</button>
+				<button type="submit" class="btn btn-primary btn-sm" disabled={savingGroupQuotas}>
+					{savingGroupQuotas ? 'Saving...' : 'Save Quotas'}
+				</button>
+			</div>
+		</form>
 	</Modal>
 
 	<!-- Prevention Allowlist Modal -->

@@ -9,7 +9,14 @@
 	import WysiwygEditor from '$lib/components/WysiwygEditor.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import Modal from '$lib/components/Modal.svelte';
-	import { formatBytes } from '$lib/utils';
+	import {
+		formatBytes,
+		formatQuota,
+		getQuotaFormState,
+		quotaFormToBytes,
+		type QuotaMode,
+		type QuotaUnit
+	} from '$lib/utils';
 	import Icon from '@iconify/svelte';
 
 	type AdminTab = 'users' | 'devices' | 'packs' | 'stats' | 'broadcast';
@@ -169,6 +176,40 @@
 	let modalRuleId = $state('');
 	let modalRuleContent = $state('');
 	let loadingRuleContent = $state(false);
+
+	// User quota override modal state
+	let editingQuotaUser = $state<UserInfo | null>(null);
+	let userQuotaMode = $state<QuotaMode>('default');
+	let userQuotaValue = $state('1');
+	let userQuotaUnit = $state<QuotaUnit>('GB');
+	let savingUserQuota = $state(false);
+
+	function openUserQuotaModal(targetUser: UserInfo) {
+		const initial = getQuotaFormState(targetUser.quota_bytes);
+		editingQuotaUser = targetUser;
+		userQuotaMode = initial.mode;
+		userQuotaValue = initial.value;
+		userQuotaUnit = initial.unit;
+	}
+
+	async function saveUserQuota() {
+		if (!editingQuotaUser) return;
+		try {
+			savingUserQuota = true;
+			const quotaBytes = quotaFormToBytes(userQuotaMode, userQuotaValue, userQuotaUnit);
+			const updated = await api.adminUpdateUserQuota(editingQuotaUser.id, quotaBytes);
+			users = users.map((u) => (u.id === updated.id ? updated : u));
+			if ($user && $user.id === updated.id) {
+				user.set(updated);
+			}
+			showFlash(`Updated quota for ${updated.email}`);
+			editingQuotaUser = null;
+		} catch (e) {
+			showError((e as Error).message);
+		} finally {
+			savingUserQuota = false;
+		}
+	}
 
 	let filteredRuleIds = $derived(
 		ruleIdSearch
@@ -627,6 +668,7 @@
 						{/if}
 					</button>
 				</th>
+				<th>Quota</th>
 				<th>Verified</th>
 				<th>Configured MFA</th>
 				<th>Actions</th>
@@ -639,6 +681,16 @@
 					<td>{u.email}</td>
 					<td><span class="badge bg-secondary">{u.role}</span></td>
 					<td><span class="font-monospace small">{formatBytes(u.total_space_used)}</span></td>
+					<td>
+						<span class="font-monospace small">{formatQuota(u.effective_quota_bytes)}</span>
+						{#if u.quota_bytes === -1}
+							<span class="badge bg-info text-dark ms-1">Override: Unlimited</span>
+						{:else if u.quota_bytes !== null && u.quota_bytes !== undefined}
+							<span class="badge bg-primary ms-1">Override</span>
+						{:else}
+							<span class="badge bg-body-secondary text-body ms-1">Default</span>
+						{/if}
+					</td>
 					<td>{u.verified ? '✓' : '✗'}</td>
 					<td>
 						{#if u.mfa_configured_level === 'hardware_token'}
@@ -653,6 +705,10 @@
 						{/if}
 					</td>
 					<td>
+						<button
+							class="btn btn-sm btn-outline-primary me-2"
+							onclick={() => openUserQuotaModal(u)}>Edit Quota</button
+						>
 						<button
 							class="btn btn-sm btn-outline-warning me-2"
 							onclick={() => resetUserPassword(u)}
@@ -1467,14 +1523,19 @@
 							<h6 class="fw-bold mb-3">Top Users by Storage Consumption</h6>
 							<div class="d-flex flex-column gap-3">
 								{#each usersWithStorage.slice(0, 10) as u}
-									{@const pct = totalUsersSpace > 0
-										? Math.round((u.total_space_used || 0) / totalUsersSpace * 100)
-										: 0}
+									{@const quotaBytes = u.effective_quota_bytes}
+									{@const pct = quotaBytes && quotaBytes > 0
+										? Math.min(100, Math.round((u.total_space_used || 0) / quotaBytes * 100))
+										: (totalUsersSpace > 0
+											? Math.round((u.total_space_used || 0) / totalUsersSpace * 100)
+											: 0)}
 
 									<div>
 										<div class="d-flex justify-content-between mb-1">
 											<span class="fw-semibold small">{u.email} <span class="badge bg-secondary ms-1">{u.role}</span></span>
-											<span class="text-muted small font-monospace">{formatBytes(u.total_space_used)} ({pct}%)</span>
+											<span class="text-muted small font-monospace">
+												{formatBytes(u.total_space_used)} / {formatQuota(quotaBytes)} ({pct}%)
+											</span>
 										</div>
 										<div class="progress" style="height: 6px;">
 											<div
@@ -1537,6 +1598,57 @@
 		</form>
 	</div>
 {/if}
+
+<!-- User Quota Modal -->
+<Modal
+	show={!!editingQuotaUser}
+	title={`Edit Storage Quota${editingQuotaUser ? `: ${editingQuotaUser.email}` : ''}`}
+	onClose={() => { editingQuotaUser = null; }}
+>
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			saveUserQuota();
+		}}
+	>
+		<div class="mb-3">
+			<label for="adminUserQuotaMode" class="form-label fw-bold small">Quota Mode</label>
+			<select id="adminUserQuotaMode" class="form-select" bind:value={userQuotaMode}>
+				<option value="default">Default ({formatQuota(editingQuotaUser?.default_quota_bytes)})</option>
+				<option value="unlimited">Unlimited</option>
+				<option value="custom">Custom Limit</option>
+			</select>
+		</div>
+
+		{#if userQuotaMode === 'custom'}
+			<div class="mb-3">
+				<label for="adminUserQuotaValue" class="form-label fw-bold small">Limit</label>
+				<div class="input-group">
+					<input
+						id="adminUserQuotaValue"
+						type="number"
+						min="0"
+						step="1"
+						class="form-control"
+						bind:value={userQuotaValue}
+						required
+					/>
+					<select class="form-select" style="max-width: 100px;" bind:value={userQuotaUnit} aria-label="Quota unit">
+						<option value="MB">MB</option>
+						<option value="GB">GB</option>
+					</select>
+				</div>
+			</div>
+		{/if}
+
+		<div class="d-flex justify-content-end gap-2">
+			<button type="button" class="btn btn-outline-secondary" onclick={() => { editingQuotaUser = null; }}>Cancel</button>
+			<button type="submit" class="btn btn-primary" disabled={savingUserQuota}>
+				{savingUserQuota ? 'Saving...' : 'Save Quota'}
+			</button>
+		</div>
+	</form>
+</Modal>
 
 <!-- Detection Rule Modal -->
 <Modal

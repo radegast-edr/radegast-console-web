@@ -1103,6 +1103,26 @@ export interface paths {
         patch: operations["rename_group_api_v1_groups__group_id__patch"];
         trace?: never;
     };
+    "/api/v1/groups/{group_id}/quota": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Group Quota
+         * @description Update overall and/or per-device storage quota overrides for a device group.
+         */
+        patch: operations["update_group_quota_api_v1_groups__group_id__quota_patch"];
+        trace?: never;
+    };
     "/api/v1/groups/{group_id}/teams/{team_id}/unlink": {
         parameters: {
             query?: never;
@@ -1748,6 +1768,23 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/quota": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update User Quota */
+        patch: operations["update_user_quota_api_v1_admin_users__user_id__quota_patch"];
         trace?: never;
     };
     "/api/v1/admin/users/{user_id}": {
@@ -2498,6 +2535,8 @@ export interface components {
              * @default 0
              */
             total_space_used: number;
+            /** Effective Quota Bytes */
+            effective_quota_bytes?: number | null;
             /**
              * Group Ids
              * @default []
@@ -2566,6 +2605,18 @@ export interface components {
              * @default 0
              */
             total_space_used: number;
+            /** Quota Bytes */
+            quota_bytes?: number | null;
+            /** Effective Quota Bytes */
+            effective_quota_bytes?: number | null;
+            /** Default Quota Bytes */
+            default_quota_bytes?: number | null;
+            /** Device Quota Bytes */
+            device_quota_bytes?: number | null;
+            /** Effective Device Quota Bytes */
+            effective_device_quota_bytes?: number | null;
+            /** Default Device Quota Bytes */
+            default_device_quota_bytes?: number | null;
         };
         /** DeviceGroupResponse */
         DeviceGroupResponse: {
@@ -2607,6 +2658,18 @@ export interface components {
              * @default 0
              */
             total_space_used: number;
+            /** Quota Bytes */
+            quota_bytes?: number | null;
+            /** Effective Quota Bytes */
+            effective_quota_bytes?: number | null;
+            /** Default Quota Bytes */
+            default_quota_bytes?: number | null;
+            /** Device Quota Bytes */
+            device_quota_bytes?: number | null;
+            /** Effective Device Quota Bytes */
+            effective_device_quota_bytes?: number | null;
+            /** Default Device Quota Bytes */
+            default_device_quota_bytes?: number | null;
         };
         /** DeviceHealthReport */
         DeviceHealthReport: {
@@ -2653,6 +2716,8 @@ export interface components {
              * @default 0
              */
             total_space_used: number;
+            /** Effective Quota Bytes */
+            effective_quota_bytes?: number | null;
             /**
              * Group Ids
              * @default []
@@ -2783,6 +2848,13 @@ export interface components {
         GroupLinkPayload: {
             /** Encrypted Private Key */
             encrypted_private_key: string;
+        };
+        /** GroupQuotaUpdate */
+        GroupQuotaUpdate: {
+            /** Quota Bytes */
+            quota_bytes?: number | null;
+            /** Device Quota Bytes */
+            device_quota_bytes?: number | null;
         };
         /** GroupRename */
         GroupRename: {
@@ -3330,6 +3402,11 @@ export interface components {
             /** Public Key */
             public_key?: string | null;
         };
+        /** UserQuotaUpdate */
+        UserQuotaUpdate: {
+            /** Quota Bytes */
+            quota_bytes?: number | null;
+        };
         /** UserRegister */
         UserRegister: {
             /** Email */
@@ -3403,6 +3480,12 @@ export interface components {
              * @default 0
              */
             total_space_used: number;
+            /** Quota Bytes */
+            quota_bytes?: number | null;
+            /** Effective Quota Bytes */
+            effective_quota_bytes?: number | null;
+            /** Default Quota Bytes */
+            default_quota_bytes?: number | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -5609,6 +5692,41 @@ export interface operations {
             };
         };
     };
+    update_group_quota_api_v1_groups__group_id__quota_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupQuotaUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceGroupResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     unlink_group_from_team_api_v1_groups__group_id__teams__team_id__unlink_post: {
         parameters: {
             query?: never;
@@ -6964,6 +7082,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserResponse"][];
+                };
+            };
+        };
+    };
+    update_user_quota_api_v1_admin_users__user_id__quota_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserQuotaUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

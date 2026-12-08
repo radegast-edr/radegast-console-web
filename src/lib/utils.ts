@@ -232,6 +232,47 @@ export function formatBytes(bytes: number | null | undefined): string {
 	return `${formatted} ${units[idx]}`;
 }
 
+export type QuotaMode = 'default' | 'unlimited' | 'custom';
+export type QuotaUnit = 'MB' | 'GB';
+
+export function formatQuota(bytes: number | null | undefined): string {
+	if (bytes === null || bytes === undefined || isNaN(bytes) || bytes < 0) {
+		return 'Unlimited';
+	}
+	return formatBytes(bytes);
+}
+
+export function getQuotaFormState(quotaBytes: number | null | undefined): {
+	mode: QuotaMode;
+	value: string;
+	unit: QuotaUnit;
+} {
+	if (quotaBytes === null || quotaBytes === undefined) {
+		return { mode: 'default', value: '1', unit: 'GB' };
+	}
+	if (quotaBytes < 0) {
+		return { mode: 'unlimited', value: '1', unit: 'GB' };
+	}
+	const gb = 1024 * 1024 * 1024;
+	const mb = 1024 * 1024;
+	if (quotaBytes >= gb && quotaBytes % gb === 0) {
+		return { mode: 'custom', value: String(quotaBytes / gb), unit: 'GB' };
+	}
+	const mbVal = Math.round(quotaBytes / mb);
+	return { mode: 'custom', value: String(mbVal), unit: 'MB' };
+}
+
+export function quotaFormToBytes(mode: QuotaMode, value: string, unit: QuotaUnit): number | null {
+	if (mode === 'default') return null;
+	if (mode === 'unlimited') return -1;
+	const parsed = Number(value);
+	if (!Number.isFinite(parsed) || parsed < 0) {
+		throw new Error('Quota limit must be a non-negative number');
+	}
+	const multiplier = unit === 'GB' ? 1024 * 1024 * 1024 : 1024 * 1024;
+	return Math.round(parsed * multiplier);
+}
+
 /**
  * Adaptively calculates the next page size between minLimit (default 100) and maxLimit (default 5000)
  * based on how much faster or slower the next page was compared to the previous page.
