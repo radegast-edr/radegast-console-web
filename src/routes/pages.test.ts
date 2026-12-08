@@ -1014,8 +1014,44 @@ describe('Route Pages Load Verification', () => {
 		render(ErrorBoundary);
 		await waitFor(() => {
 			expect(screen.getByText(/500 - Server Error/i)).toBeInTheDocument();
+			expect(screen.getByText(/Automatically retrying in/i)).toBeInTheDocument();
 			expect(screen.getByRole('button', { name: /Try Again/i })).toBeInTheDocument();
 		});
+	});
+
+	it('automatically retries in background every minute on ServerError page and navigates when healthy', async () => {
+		vi.useFakeTimers();
+		const originalLocation = window.location;
+		const assignMock = vi.fn();
+		Object.defineProperty(window, 'location', {
+			configurable: true,
+			value: { ...originalLocation, assign: assignMock }
+		});
+		const fetchSpy = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce({ ok: false, status: 503 } as Response)
+			.mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+
+		page.url = new URL('http://localhost/server-error?status=500&next=%2Falerts');
+		const { unmount } = render(ServerError);
+		expect(screen.getByText(/Automatically retrying in/i)).toHaveTextContent('60s');
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(assignMock).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(assignMock).toHaveBeenCalledWith('/alerts');
+
+		unmount();
+		fetchSpy.mockRestore();
+		Object.defineProperty(window, 'location', {
+			configurable: true,
+			value: originalLocation
+		});
+		page.url = new URL('http://localhost/?token=test_token');
+		vi.useRealTimers();
 	});
 
 	it('redirects to /login when api.me fails with 401 unauthenticated in Layout', async () => {

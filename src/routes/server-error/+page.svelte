@@ -1,10 +1,15 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { api } from '$lib/api';
+	import { AUTO_RETRY_INTERVAL_SECONDS, startAutoRetryPoller } from '$lib/serverRetry';
 	import Icon from '@iconify/svelte';
 
 	let statusParam = $derived(page.url.searchParams.get('status'));
 	let nextParam = $derived(page.url.searchParams.get('next'));
+	let secondsUntilRetry = $state(AUTO_RETRY_INTERVAL_SECONDS);
+	let checkingServer = $state(false);
 
 	let retryPath = $derived.by(() => {
 		if (nextParam) {
@@ -17,6 +22,19 @@
 	});
 
 	let retryHref = $derived(resolve(retryPath));
+
+	onMount(() => {
+		return startAutoRetryPoller({
+			backendUrl: api.getBackendUrl(),
+			onTick: (remaining, checking) => {
+				secondsUntilRetry = remaining;
+				checkingServer = checking;
+			},
+			onRecovered: () => {
+				window.location.assign(retryHref);
+			}
+		});
+	});
 </script>
 
 <svelte:head>
@@ -38,11 +56,18 @@
 					Server Error
 				{/if}
 			</h2>
-			<p class="text-body-secondary mb-4">
+			<p class="text-body-secondary mb-3">
 				{#if statusParam === 'network_error'}
 					Unable to connect to the Radegast backend service. Please check your network connection or verify that the server is running.
 				{:else}
 					The Radegast backend encountered an unexpected error and could not complete your request. Your session credentials are safe.
+				{/if}
+			</p>
+			<p class="text-body-secondary small mb-4">
+				{#if checkingServer}
+					Checking server availability...
+				{:else}
+					Automatically retrying in <span class="font-monospace">{secondsUntilRetry}s</span>...
 				{/if}
 			</p>
 			<div class="d-flex justify-content-center gap-3">
